@@ -1,0 +1,12 @@
+{
+  "name": "loonlang",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  },
+  "routes": [
+    { "pattern": "loonlang.com", "custom_domain": true },
+    { "pattern": "www.loonlang.com", "custom_domain": true }
+  ]
+}
