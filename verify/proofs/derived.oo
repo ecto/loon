@@ -1,0 +1,77 @@
+; Proofs for laws/derived.oo, written by the proposing model and kernel-checked.
+
+[proof rev-map
+  [induction xs
+    [Nil [unfold reverse]]
+    [Cons [unfold reverse] [rewrite map-append] [rewrite ih] [unfold map] [unfold map]]]]
+
+[proof length-append-comm
+  [rewrite length-append] [sym] [rewrite length-append]]
+
+[proof map-palindrome
+  [rewrite rev-map :rev] [rewrite h1]]
+
+[proof rev-snoc
+  [rewrite rev-append] [unfold reverse] [unfold reverse] [unfold append]]
+
+[proof exec-pushes
+  [induction xs
+    [Nil [unfold map]]
+    [Cons [unfold map] [unfold exec] [unfold step] [rewrite ih] [sym] [unfold reverse] [rewrite append-assoc]]]]
+
+[proof mul-one-right
+  [rewrite mul-succ-right] [rewrite mul-zero-right]]
+
+[proof mul-two
+  [unfold mul] [unfold mul] [unfold mul]]
+
+[proof odds-gauss
+  [rewrite odds-square] [rewrite mul-succ-right :rev] [rewrite gauss :rev] [rewrite mul-two]]
+
+[proof sum-add
+  [induction m
+    [Z]
+    [S [unfold add] [unfold sum] [rewrite ih] [sym] [unfold sum] [unfold mul]]]]
+
+[proof binom
+  [rewrite mul-distrib-right] [rewrite mul-distrib-left] [rewrite mul-distrib-left]]
+
+[proof odds-sum
+  [induction n
+    [Z]
+    [S [unfold odds] [rewrite ih] [sym] [unfold sum]]]]
+
+[proof compile-cont
+  [rewrite exec-append] [rewrite compile-correct]]
+
+[proof compile-add-comm
+  [rewrite compile-correct] [sym] [rewrite compile-correct]]
+
+[proof compile-stack-frame
+  [rewrite compile-correct] [sym] [rewrite compile-correct] [unfold append]]
+
+[proof odds-add
+  [induction m
+    [Z]
+    [S [unfold add] [unfold odds] [rewrite ih] [sym] [unfold odds] [unfold mul]]]]
+
+[proof append-right-id
+  [induction xs
+    [Nil [sym] [rewrite h1 :rev]]
+    [Cons [rewrite ih]]]]
+
+[proof add-right-id
+  [induction m
+    [Z [sym] [rewrite h1 :rev]]
+    [S [rewrite ih]]]]
+
+[proof sum-zero
+  [cases n
+    [Z]
+    [S]]]
+
+[proof add-cancel-right
+  [rewrite add-comm :in h1] [rewrite add-comm :in h1 :at 1] [rewrite add-cancel-left]]
+
+[proof exec-pushes-compile
+  [rewrite exec-append] [rewrite exec-pushes] [rewrite compile-correct]]

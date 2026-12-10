@@ -1,0 +1,41 @@
+; Laws proposed and proven by a model (Claude Opus) against the frozen prelude,
+; with `loon prove` as the only judge. No definitions added, no `admit`.
+; New to this corpus, classical in mathematics.
+
+[law rev-map [f xs] [= [map f [reverse xs]] [reverse [map f xs]]]]
+[law length-append-comm [xs ys] [= [length [append xs ys]] [length [append ys xs]]]]
+[law map-palindrome [f xs]
+  :given [[= [reverse xs] xs]]
+  [= [reverse [map f xs]] [map f xs]]]
+[law rev-snoc [x xs] [= [reverse [append xs [Cons x Nil]]] [Cons x [reverse xs]]]]
+[law exec-pushes [xs s] [= [exec [map Push xs] s] [append [reverse xs] s]]]
+
+[law mul-one-right [n] [= [mul n [S Z]] n]]
+[law mul-two [n] [= [mul [S [S Z]] n] [add n n]]]
+[law odds-gauss [n] [= [add [odds n] n] [add [sum n] [sum n]]]]
+[law sum-add [m n] [= [sum [add m n]] [add [add [sum m] [sum n]] [mul m n]]]]
+[law binom [m n]
+  [= [mul [add m n] [add m n]] [add [add [mul m m] [mul n n]] [add [mul m n] [mul m n]]]]]
+[law odds-sum [n] [= [odds [S n]] [add [sum [S n]] [sum n]]]]
+
+[law compile-cont [e c s] [= [exec [append [compile e] c] s] [exec c [Cons [eval e] s]]]]
+[law compile-add-comm [a b s] [= [exec [compile [Add a b]] s] [exec [compile [Add b a]] s]]]
+[law compile-stack-frame [e s t] [= [exec [compile e] [append s t]] [append [exec [compile e] s] t]]]
+
+; batch 2
+[law odds-add [m n]
+  [= [odds [add m n]] [add [add [odds m] [odds n]] [add [mul m n] [mul m n]]]]]
+[law append-right-id [xs ys]
+  :given [[= [append xs ys] xs]]
+  [= ys Nil]]
+[law add-right-id [m n]
+  :given [[= [add m n] m]]
+  [= n Z]]
+[law sum-zero [n]
+  :given [[= [sum n] Z]]
+  [= n Z]]
+[law add-cancel-right [m n p]
+  :given [[= [add m n] [add p n]]]
+  [= m p]]
+[law exec-pushes-compile [xs e s]
+  [= [exec [append [map Push xs] [compile e]] s] [Cons [eval e] [append [reverse xs] s]]]]
