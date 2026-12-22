@@ -483,6 +483,8 @@ Everything is private by default. Use `pub` to export:
 [use std.collections {HashMap HashSet}] ; import specific items
 ```
 
+A dotted path `[use a.b]` names `a/b.oo` (or `a/b.loon`). Resolution tries the importing file's directory first, then each ancestor directory up to the project root: the nearest directory holding `pkg.oo`, `pkg.loon` or `.git`. A file in a subdirectory can therefore import shared modules from higher up, and a module next to the importer shadows one further up. Nested imports resolve against the imported module's own directory.
+
 ---
 
 ## 8. Algebraic Effects
