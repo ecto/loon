@@ -58,3 +58,15 @@ fn bare_map_field_is_generic() {
 "#;
     assert_eq!(errors(src), Vec::<String>::new());
 }
+
+#[test]
+fn fold_with_a_vector_accumulator_checks() {
+    // The function's position picks the form, as it does at runtime (#105);
+    // a vector `init` was taken for the collection.
+    let step = "[fn step [t s] #[[+ [nth t 0] [len s]]]] ";
+    let ok = |main: &str| assert_eq!(errors(&format!("{step}{main}")), Vec::<String>::new());
+    ok("[fn main [] [fold #[0] step #[\"a\"]]]");
+    ok("[fn main [] [fold #[\"a\"] #[0] step]]");
+    let bad = "[fn inc [t n] [conj t [+ n 1]]] [fn main [] [fold #[0] inc #[\"a\"]]]";
+    assert!(!errors(bad).is_empty(), "elements are still checked");
+}

@@ -17,7 +17,7 @@ use wasm_encoder::*;
 pub fn compile(exprs: &[Expr]) -> Result<Vec<u8>, String> {
     // Macro expansion phase
     let mut expander = crate::macros::MacroExpander::new();
-    let expanded = expander.expand_program(exprs)?;
+    let expanded = crate::macros::erase_derives(expander.expand_program(exprs)?);
 
     let mut compiler = Compiler::new();
     compiler.compile_program(&expanded)?;
@@ -29,7 +29,7 @@ pub fn compile(exprs: &[Expr]) -> Result<Vec<u8>, String> {
 pub fn compile_with_imports(exprs: &[Expr], base_dir: &std::path::Path) -> Result<Vec<u8>, String> {
     // Macro expansion phase
     let mut expander = crate::macros::MacroExpander::new();
-    let expanded = expander.expand_program(exprs)?;
+    let expanded = crate::macros::erase_derives(expander.expand_program(exprs)?);
 
     let mut compiler = Compiler::new();
     compiler.base_dir = Some(base_dir.to_path_buf());

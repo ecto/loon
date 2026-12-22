@@ -30,6 +30,17 @@ enum BindingState {
     MutBorrowed,
 }
 
+impl BindingState {
+    /// Order for joining branches: the more restrictive state wins.
+    fn rank(self) -> u8 {
+        match self {
+            BindingState::Alive => 0,
+            BindingState::MutBorrowed => 1,
+            BindingState::Moved => 2,
+        }
+    }
+}
+
 /// How a function uses a particular parameter.
 ///
 /// This is Loon's answer to what other languages make you write down. Rust
@@ -56,6 +67,145 @@ struct Binding {
     is_mut: bool,
 }
 
+/// Checks alternative arms from the same starting state and joins the results,
+/// so a move in one arm is invisible to its siblings but visible afterwards.
+struct Branches {
+    before: Vec<HashMap<String, Binding>>,
+    after: Option<Vec<HashMap<String, Binding>>>,
+}
+
+impl Branches {
+    fn new(checker: &OwnershipChecker<'_>) -> Self {
+        Self {
+            before: checker.scopes.clone(),
+            after: None,
+        }
+    }
+
+    fn arm<'a>(
+        &mut self,
+        checker: &mut OwnershipChecker<'a>,
+        check: impl FnOnce(&mut OwnershipChecker<'a>),
+    ) {
+        checker.scopes = self.before.clone();
+        checker.push_scope();
+        check(checker);
+        checker.pop_scope();
+        let result = std::mem::take(&mut checker.scopes);
+        match &mut self.after {
+            None => self.after = Some(result),
+            Some(after) => {
+                for (into, from) in after.iter_mut().zip(result) {
+                    for (name, binding) in from {
+                        match into.get_mut(&name) {
+                            // Moved in any arm means possibly moved after.
+                            Some(b) if b.state.rank() >= binding.state.rank() => {}
+                            _ => {
+                                into.insert(name, binding);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn join(self, checker: &mut OwnershipChecker<'_>) {
+        checker.scopes = self.after.unwrap_or(self.before);
+    }
+}
+
+/// The names mode analysis is tracking: a function's parameters, then the
+/// variables of each enclosing `loop`. A slot's index is its index in the mode
+/// vector, so a shadowed name is blanked rather than removed.
+#[derive(Clone)]
+struct Names {
+    slots: Vec<String>,
+    /// First slot of the innermost loop, whose variables run to the end.
+    loop_start: usize,
+}
+
+impl Names {
+    fn new(params: &[String]) -> Self {
+        Self {
+            slots: params.to_vec(),
+            loop_start: params.len(),
+        }
+    }
+
+    fn slot(&self, name: &str) -> Option<usize> {
+        self.slots.iter().position(|s| s == name)
+    }
+
+    fn shadow(&mut self, name: &str) {
+        for s in self.slots.iter_mut().filter(|s| *s == name) {
+            s.clear();
+        }
+    }
+
+    fn enter_loop(&self, vars: Vec<String>) -> Self {
+        let mut inner = self.clone();
+        for var in &vars {
+            inner.shadow(var);
+        }
+        inner.loop_start = inner.slots.len();
+        inner.slots.extend(vars);
+        inner
+    }
+}
+
+/// An arm of a `match`: pattern, optional `[when guard]` condition, body.
+type MatchArm<'e> = (&'e Expr, Option<&'e Expr>, &'e Expr);
+
+/// Split the arms of a `match` the way the type checker does.
+fn match_arms(arms: &[Expr]) -> Vec<MatchArm<'_>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < arms.len() {
+        let guard = match &arms[i + 1].kind {
+            ExprKind::List(g)
+                if i + 2 < arms.len()
+                    && matches!(g.first().map(|h| &h.kind), Some(ExprKind::Symbol(s)) if s == "when") =>
+            {
+                g.get(1)
+            }
+            _ => None,
+        };
+        if guard.is_some() {
+            out.push((&arms[i], guard, &arms[i + 2]));
+            i += 3;
+        } else {
+            out.push((&arms[i], None, &arms[i + 1]));
+            i += 2;
+        }
+    }
+    out
+}
+
+/// Every variable a pattern binds, at any depth.
+fn pattern_vars<'e>(pattern: &'e Expr, out: &mut Vec<(&'e str, Span)>) {
+    match &pattern.kind {
+        ExprKind::Symbol(s)
+            if s != "_" && !s.starts_with(':') && !s.starts_with(char::is_uppercase) =>
+        {
+            out.push((s, pattern.span));
+        }
+        ExprKind::List(items) => items.iter().skip(1).for_each(|p| pattern_vars(p, out)),
+        ExprKind::Vec(items) | ExprKind::Tuple(items) => {
+            items.iter().for_each(|p| pattern_vars(p, out));
+        }
+        _ => {}
+    }
+}
+
+/// The `[name init name init ...]` pairs of a `loop`.
+fn loop_bindings(form: Option<&Expr>) -> &[Expr] {
+    match form.map(|f| &f.kind) {
+        Some(ExprKind::List(items)) => items,
+        _ => &[],
+    }
+}
+
 pub struct OwnershipChecker<'a> {
     scopes: Vec<HashMap<String, Binding>>,
     pub errors: Vec<LoonDiagnostic>,
@@ -69,6 +219,9 @@ pub struct OwnershipChecker<'a> {
     subst: Option<&'a Subst>,
     /// Per-parameter borrow/move modes for analyzed user-defined functions
     fn_param_modes: HashMap<String, Vec<ParamMode>>,
+    /// Functions whose modes `solve_modes` settled for the whole program.
+    /// These win over a builtin of the same name.
+    program_fns: std::collections::HashSet<String>,
 }
 
 impl<'a> OwnershipChecker<'a> {
@@ -87,6 +240,11 @@ impl<'a> OwnershipChecker<'a> {
             "+",
             "-",
             "*",
+            "/",
+            "quot",
+            "rem",
+            "%",
+            "mod",
             ">",
             "<",
             ">=",
@@ -137,6 +295,11 @@ impl<'a> OwnershipChecker<'a> {
         ] {
             borrow_fns.insert(name.to_string());
         }
+        // Every registry builtin is pure (mutators such as `push!` are
+        // deliberately not in the registry), so none consumes an argument.
+        for spec in crate::builtins::BUILTINS {
+            borrow_fns.insert(spec.name.to_string());
+        }
         let mut copy_types = std::collections::HashSet::new();
         for ty in ["Int", "Float", "Bool", "Keyword"] {
             copy_types.insert(ty.to_string());
@@ -149,6 +312,7 @@ impl<'a> OwnershipChecker<'a> {
             type_of: None,
             subst: None,
             fn_param_modes: HashMap::new(),
+            program_fns: std::collections::HashSet::new(),
         }
     }
 
@@ -344,18 +508,57 @@ impl<'a> OwnershipChecker<'a> {
         }
     }
 
+    /// Does calling `name` only read its arguments? A program function of the
+    /// same name shadows the builtin.
+    fn is_borrow_builtin(&self, name: &str) -> bool {
+        self.borrow_fns.contains(name) && !self.program_fns.contains(name)
+    }
+
     /// Analyze a function body to determine how each parameter is used.
     /// `param_names` is the list of parameter names, `body` is the function body expressions.
     fn analyze_param_modes(&self, param_names: &[String], body: &[Expr]) -> Vec<ParamMode> {
         let mut modes: Vec<ParamMode> = vec![ParamMode::Borrow; param_names.len()];
-        for expr in body {
-            self.classify_expr(expr, param_names, &mut modes, false);
-        }
-        // The last expression in the body is in return position
-        if let Some(last) = body.last() {
-            self.classify_expr(last, param_names, &mut modes, true);
-        }
+        self.classify_seq(body, &Names::new(param_names), &mut modes, true);
         modes
+    }
+
+    /// Classify a statement sequence. The last expression inherits the
+    /// return position; a `let` shadows a parameter for what follows it.
+    fn classify_seq(
+        &self,
+        body: &[Expr],
+        names: &Names,
+        modes: &mut [ParamMode],
+        in_return_pos: bool,
+    ) {
+        let mut names = names.clone();
+        for (i, expr) in body.iter().enumerate() {
+            let last = i + 1 == body.len();
+            self.classify_expr(expr, &names, modes, in_return_pos && last);
+            if let ExprKind::List(items) = &expr.kind {
+                if matches!(items.first().map(|h| &h.kind), Some(ExprKind::Symbol(s)) if s == "let")
+                {
+                    let is_mut = matches!(items.get(1).map(|m| &m.kind), Some(ExprKind::Symbol(s)) if s == "mut");
+                    if let Some(ExprKind::Symbol(bound)) =
+                        items.get(if is_mut { 2 } else { 1 }).map(|b| &b.kind)
+                    {
+                        names.shadow(bound);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Classify one argument that is consumed with `mode` if it is a bare
+    /// parameter; anything else is analyzed as a nested expression.
+    fn classify_arg(&self, arg: &Expr, mode: ParamMode, names: &Names, modes: &mut [ParamMode]) {
+        if let ExprKind::Symbol(name) = &arg.kind {
+            if let Some(idx) = names.slot(name) {
+                Self::escalate(&mut modes[idx], mode);
+            }
+            return;
+        }
+        self.classify_expr(arg, names, modes, false);
     }
 
     /// Walk an expression classifying how each parameter is used.
@@ -363,153 +566,178 @@ impl<'a> OwnershipChecker<'a> {
     fn classify_expr(
         &self,
         expr: &Expr,
-        param_names: &[String],
+        names: &Names,
         modes: &mut [ParamMode],
         in_return_pos: bool,
     ) {
         match &expr.kind {
-            ExprKind::Symbol(name) => {
+            ExprKind::Symbol(_) => {
                 if in_return_pos {
                     // A bare symbol in return position means it escapes
-                    if let Some(idx) = param_names.iter().position(|p| p == name) {
-                        Self::escalate(&mut modes[idx], ParamMode::Move);
-                    }
+                    self.classify_arg(expr, ParamMode::Move, names, modes);
                 }
             }
             ExprKind::List(items) if !items.is_empty() => {
-                if let ExprKind::Symbol(head) = &items[0].kind {
-                    match head.as_str() {
-                        "fn" | "type" | "trait" | "impl" | "sig" | "pub" | "test" | "derive" => {
-                            // Don't descend into nested definitions
+                let ExprKind::Symbol(head) = &items[0].kind else {
+                    // Head is not a symbol — generic call, treat all args as Move
+                    for item in items.iter().skip(1) {
+                        self.classify_arg(item, ParamMode::Move, names, modes);
+                    }
+                    return;
+                };
+                match head.as_str() {
+                    "fn" | "type" | "trait" | "impl" | "sig" | "pub" | "test" | "derive" => {
+                        // Don't descend into nested definitions
+                    }
+                    "let" => {
+                        // [let name val] or [let mut name val]: the value
+                        // expressions, not the binding name
+                        let is_mut = items.len() > 2
+                            && matches!(&items[1].kind, ExprKind::Symbol(s) if s == "mut");
+                        for item in items.iter().skip(if is_mut { 3 } else { 2 }) {
+                            self.classify_expr(item, names, modes, false);
                         }
-                        "let" => {
-                            // Analyze value expressions but not the binding name
-                            // [let name val] or [let mut name val]
-                            let val_start = if items.len() > 2 {
-                                if matches!(&items[1].kind, ExprKind::Symbol(s) if s == "mut") {
-                                    3
-                                } else {
-                                    2
-                                }
-                            } else {
-                                2
-                            };
-                            for item in items.iter().skip(val_start) {
-                                self.classify_expr(item, param_names, modes, false);
-                            }
+                    }
+                    "if" => {
+                        // condition is not in return position
+                        if items.len() > 1 {
+                            self.classify_expr(&items[1], names, modes, false);
                         }
-                        "if" => {
-                            // condition is not in return position
-                            if items.len() > 1 {
-                                self.classify_expr(&items[1], param_names, modes, false);
-                            }
-                            // then and else branches inherit return position
-                            for item in items.iter().skip(2) {
-                                self.classify_expr(item, param_names, modes, in_return_pos);
-                            }
+                        // then and else branches inherit return position
+                        for item in items.iter().skip(2) {
+                            self.classify_expr(item, names, modes, in_return_pos);
                         }
-                        "do" => {
-                            // All but last are not in return position
-                            let body = &items[1..];
-                            if !body.is_empty() {
-                                for item in &body[..body.len() - 1] {
-                                    self.classify_expr(item, param_names, modes, false);
-                                }
-                                self.classify_expr(
-                                    &body[body.len() - 1],
-                                    param_names,
-                                    modes,
-                                    in_return_pos,
-                                );
-                            }
-                        }
-                        "push!" | "set!" | "put" => {
-                            // First arg is mutably borrowed. `put` is the
-                            // kernel element write; treating it exactly like
-                            // `set!` is what makes a written-to kernel buffer
-                            // infer as `:inout` with no annotation.
-                            if items.len() > 1 {
-                                if let ExprKind::Symbol(name) = &items[1].kind {
-                                    if let Some(idx) = param_names.iter().position(|p| p == name) {
-                                        Self::escalate(&mut modes[idx], ParamMode::MutBorrow);
-                                    }
-                                }
-                            }
-                            // Remaining args: analyze normally
-                            for item in items.iter().skip(2) {
-                                self.classify_expr(item, param_names, modes, false);
-                            }
-                        }
-                        fname if self.borrow_fns.contains(fname) => {
-                            // Builtin borrow function — args are only borrowed
-                            for item in items.iter().skip(1) {
-                                // Still recurse for nested exprs, but symbols here are just borrowed
-                                if !matches!(&item.kind, ExprKind::Symbol(name) if param_names.contains(name))
-                                {
-                                    self.classify_expr(item, param_names, modes, false);
-                                }
-                                // If it's a param symbol passed to a borrow fn, mode stays Borrow (no-op)
-                            }
-                        }
-                        fname => {
-                            // User-defined or unknown function call.
-                            // Check if we have analyzed param modes for this callee.
-                            let callee_modes = self.fn_param_modes.get(fname).cloned();
-                            for (i, item) in items.iter().skip(1).enumerate() {
-                                if let ExprKind::Symbol(name) = &item.kind {
-                                    if let Some(idx) = param_names.iter().position(|p| p == name) {
-                                        // Determine what mode the callee uses for this arg position
-                                        let arg_mode = callee_modes
-                                            .as_ref()
-                                            .and_then(|m| m.get(i).copied())
-                                            .unwrap_or(ParamMode::Move);
-                                        Self::escalate(&mut modes[idx], arg_mode);
-                                        continue;
-                                    }
-                                }
-                                self.classify_expr(item, param_names, modes, false);
+                    }
+                    "do" => self.classify_seq(&items[1..], names, modes, in_return_pos),
+                    "match" if items.len() > 1 => {
+                        self.classify_match(&items[1], &items[2..], names, modes, in_return_pos)
+                    }
+                    "loop" => self.classify_loop(items, names, modes, in_return_pos),
+                    "recur" => {
+                        // Handing a loop variable back to itself changes
+                        // nothing. Any other value now goes wherever the
+                        // variable goes: assume it escapes.
+                        for (i, item) in items[1..].iter().enumerate() {
+                            let same = matches!(&item.kind, ExprKind::Symbol(s)
+                                if names.slot(s) == Some(names.loop_start + i));
+                            if !same {
+                                self.classify_arg(item, ParamMode::Move, names, modes);
                             }
                         }
                     }
-                } else {
-                    // Head is not a symbol — generic call, treat all args as Move
-                    for item in items.iter().skip(1) {
-                        if let ExprKind::Symbol(name) = &item.kind {
-                            if let Some(idx) = param_names.iter().position(|p| p == name) {
-                                Self::escalate(&mut modes[idx], ParamMode::Move);
-                                continue;
+                    "push!" | "set!" | "put" => {
+                        // First arg is mutably borrowed. `put` is the
+                        // kernel element write; treating it exactly like
+                        // `set!` is what makes a written-to kernel buffer
+                        // infer as `:inout` with no annotation.
+                        if let Some(target) = items.get(1) {
+                            if matches!(target.kind, ExprKind::Symbol(_)) {
+                                self.classify_arg(target, ParamMode::MutBorrow, names, modes);
                             }
                         }
-                        self.classify_expr(item, param_names, modes, false);
+                        // Remaining args: analyze normally
+                        for item in items.iter().skip(2) {
+                            self.classify_expr(item, names, modes, false);
+                        }
+                    }
+                    fname if self.is_borrow_builtin(fname) => {
+                        // Bare symbols are just borrowed; still recurse for
+                        // nested exprs.
+                        for item in items.iter().skip(1) {
+                            self.classify_expr(item, names, modes, false);
+                        }
+                    }
+                    fname => {
+                        // User-defined or unknown function. A parameter used
+                        // as the head shadows any function of that name.
+                        let callee_modes = self
+                            .fn_param_modes
+                            .get(fname)
+                            .filter(|_| names.slot(fname).is_none());
+                        for (i, item) in items.iter().skip(1).enumerate() {
+                            let mode = callee_modes
+                                .and_then(|m| m.get(i).copied())
+                                .unwrap_or(ParamMode::Move);
+                            self.classify_arg(item, mode, names, modes);
+                        }
                     }
                 }
             }
             ExprKind::Vec(items) | ExprKind::Set(items) | ExprKind::Tuple(items) => {
                 // Stored in a data structure → Move
                 for item in items {
-                    if let ExprKind::Symbol(name) = &item.kind {
-                        if let Some(idx) = param_names.iter().position(|p| p == name) {
-                            Self::escalate(&mut modes[idx], ParamMode::Move);
-                            continue;
-                        }
-                    }
-                    self.classify_expr(item, param_names, modes, false);
+                    self.classify_arg(item, ParamMode::Move, names, modes);
                 }
             }
             ExprKind::Map(pairs) => {
                 for (k, v) in pairs {
-                    for item in [k, v] {
-                        if let ExprKind::Symbol(name) = &item.kind {
-                            if let Some(idx) = param_names.iter().position(|p| p == name) {
-                                Self::escalate(&mut modes[idx], ParamMode::Move);
-                                continue;
-                            }
-                        }
-                        self.classify_expr(item, param_names, modes, false);
-                    }
+                    self.classify_arg(k, ParamMode::Move, names, modes);
+                    self.classify_arg(v, ParamMode::Move, names, modes);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A loop variable is analyzed like a parameter of the loop body, and an
+    /// initial value is used however the variable it seeds is used.
+    fn classify_loop(
+        &self,
+        items: &[Expr],
+        names: &Names,
+        modes: &mut [ParamMode],
+        in_return_pos: bool,
+    ) {
+        let bindings = loop_bindings(items.get(1));
+        let body = items.get(2..).unwrap_or_default();
+        let vars: Vec<String> = bindings
+            .iter()
+            .step_by(2)
+            .map(|v| match &v.kind {
+                ExprKind::Symbol(s) => s.clone(),
+                _ => String::new(),
+            })
+            .collect();
+
+        // Outer slots first, then the loop variables that shadow them.
+        let outer = names.slots.len();
+        let inner = names.enter_loop(vars);
+        let mut all = modes.to_vec();
+        all.resize(inner.slots.len(), ParamMode::Borrow);
+        self.classify_seq(body, &inner, &mut all, in_return_pos);
+        modes.copy_from_slice(&all[..outer]);
+
+        for (init, mode) in bindings.iter().skip(1).step_by(2).zip(&all[outer..]) {
+            self.classify_arg(init, *mode, names, modes);
+        }
+    }
+
+    /// Matching reads the scrutinee. Taking a piece out of it is a borrow, as
+    /// it is for `nth` and `get`; binding all of it to a variable aliases it,
+    /// so it is assumed to escape.
+    fn classify_match(
+        &self,
+        scrutinee: &Expr,
+        arms: &[Expr],
+        names: &Names,
+        modes: &mut [ParamMode],
+        in_return_pos: bool,
+    ) {
+        self.classify_expr(scrutinee, names, modes, false);
+        for (pattern, guard, body) in match_arms(arms) {
+            let mut vars = Vec::new();
+            pattern_vars(pattern, &mut vars);
+            if matches!(pattern.kind, ExprKind::Symbol(_)) && !vars.is_empty() {
+                self.classify_arg(scrutinee, ParamMode::Move, names, modes);
+            }
+            let mut names = names.clone();
+            for (var, _) in vars {
+                names.shadow(var);
+            }
+            if let Some(guard) = guard {
+                self.classify_expr(guard, &names, modes, false);
+            }
+            self.classify_expr(body, &names, modes, in_return_pos);
         }
     }
 
@@ -569,6 +797,29 @@ impl<'a> OwnershipChecker<'a> {
                     return;
                 }
                 "if" => {
+                    if let Some(cond) = items.get(1) {
+                        self.check_expr(cond);
+                    }
+                    let mut arms = Branches::new(self);
+                    for arm in items.iter().skip(2) {
+                        arms.arm(self, |c| c.check_expr(arm));
+                    }
+                    if items.len() == 3 {
+                        arms.arm(self, |_| {}); // no else: may be skipped
+                    }
+                    arms.join(self);
+                    return;
+                }
+                "match" => {
+                    self.check_match(&items[1..]);
+                    return;
+                }
+                "loop" => {
+                    self.check_loop(&items[1..]);
+                    return;
+                }
+                "recur" => {
+                    // Rebinds the loop variables, as `let` would.
                     for item in &items[1..] {
                         self.check_expr(item);
                     }
@@ -580,8 +831,7 @@ impl<'a> OwnershipChecker<'a> {
                     }
                     return;
                 }
-                "match" | "pipe" | "type" | "test" | "pub" | "trait" | "impl" | "sig"
-                | "derive" => {
+                "pipe" | "type" | "test" | "pub" | "trait" | "impl" | "sig" | "derive" => {
                     for item in &items[1..] {
                         self.check_expr(item);
                     }
@@ -601,7 +851,7 @@ impl<'a> OwnershipChecker<'a> {
                     }
                     return;
                 }
-                name if self.borrow_fns.contains(name) => {
+                name if self.is_borrow_builtin(name) => {
                     // These builtins only borrow
                     for item in &items[1..] {
                         self.check_expr(item);
@@ -636,9 +886,21 @@ impl<'a> OwnershipChecker<'a> {
         } else {
             None
         };
-        let callee_modes = callee_name.and_then(|n| self.fn_param_modes.get(&n).cloned());
+        // A local binding shadows a function of the same name: what it holds is
+        // unknown, so its arguments are assumed consumed.
+        let callee_modes = callee_name
+            .filter(|n| self.get_binding(n).is_none())
+            .and_then(|n| self.fn_param_modes.get(&n).cloned());
 
         self.check_expr(&items[0]);
+        // Arguments are all evaluated before the call consumes any of them, so
+        // `[f s [len s]]` reads `s` first. Check compound arguments, then
+        // apply the callee's modes to the bare ones.
+        for item in &items[1..] {
+            if !matches!(item.kind, ExprKind::Symbol(_)) {
+                self.check_expr(item);
+            }
+        }
         for (i, item) in items[1..].iter().enumerate() {
             if let ExprKind::Symbol(ref name) = item.kind {
                 let mode = callee_modes
@@ -656,10 +918,54 @@ impl<'a> OwnershipChecker<'a> {
                         self.move_binding(name, item.span);
                     }
                 }
-            } else {
-                self.check_expr(item);
             }
         }
+    }
+
+    fn check_match(&mut self, args: &[Expr]) {
+        let Some(scrutinee) = args.first() else {
+            return;
+        };
+        self.check_expr(scrutinee);
+        let mut arms = Branches::new(self);
+        for (pattern, guard, body) in match_arms(&args[1..]) {
+            arms.arm(self, |c| {
+                let mut vars = Vec::new();
+                pattern_vars(pattern, &mut vars);
+                for (var, span) in vars {
+                    c.define_untracked(var, span);
+                }
+                if let Some(guard) = guard {
+                    c.check_expr(guard);
+                }
+                c.check_expr(body);
+            });
+        }
+        arms.join(self);
+    }
+
+    fn check_loop(&mut self, args: &[Expr]) {
+        self.push_scope();
+        for pair in loop_bindings(args.first()).chunks(2) {
+            if let Some(init) = pair.get(1) {
+                self.check_expr(init);
+            }
+            if let ExprKind::Symbol(var) = &pair[0].kind {
+                self.define_untracked(var, pair[0].span);
+            }
+        }
+        for expr in args.iter().skip(1) {
+            self.check_expr(expr);
+        }
+        self.pop_scope();
+    }
+
+    /// Bind a pattern or loop variable. It shadows outer names, but its own
+    /// moves are not tracked: a pattern variable is a piece borrowed from the
+    /// scrutinee, and its type is not always known, so it cannot be told
+    /// apart from a Copy value.
+    fn define_untracked(&mut self, name: &str, span: Span) {
+        self.define(name.to_string(), span, true, false);
     }
 
     fn check_defn(&mut self, args: &[Expr]) {
@@ -696,9 +1002,13 @@ impl<'a> OwnershipChecker<'a> {
                 .collect();
 
             if let Some(ref name) = fn_name {
-                let body = &args[body_start..];
-                let modes = self.analyze_param_modes(&param_names, body);
-                self.fn_param_modes.insert(name.clone(), modes);
+                // Top-level functions are already solved. A nested one is
+                // solved here, on its own.
+                if !self.program_fns.contains(name) {
+                    self.fn_param_modes.remove(name);
+                    let body = args[body_start..].to_vec();
+                    self.solve_modes(&[(name.clone(), param_names, body)]);
+                }
             }
 
             // A parameter the analysis just inferred as mutably borrowed IS
@@ -776,6 +1086,11 @@ impl<'a> OwnershipChecker<'a> {
     }
 
     pub fn check_program(&mut self, exprs: &[Expr]) -> Vec<LoonDiagnostic> {
+        // Solve modes first, so a call's answer depends neither on definition
+        // order nor on whether the callee is recursive.
+        let defns = Self::collect_fn_defns(exprs);
+        self.program_fns = defns.iter().map(|(name, ..)| name.clone()).collect();
+        self.solve_modes(&defns);
         for expr in exprs {
             self.check_expr(expr);
         }
@@ -787,37 +1102,31 @@ impl<'a> OwnershipChecker<'a> {
         &self.fn_param_modes
     }
 
-    /// Re-run mode analysis over every named function until the answers stop
-    /// changing.
+    /// Infer modes for a set of functions that may call each other.
     ///
-    /// The first pass sees definitions in source order, so a call to a
-    /// not-yet-analyzed function falls back to the conservative `Move`. Once
-    /// every function has an entry, re-analyzing resolves those calls for
-    /// real. Repeating until stable makes the result independent of the order
-    /// the definitions were written in, which matters because a spuriously
-    /// `Move` parameter reads as "the callee consumed this" — a claim that
-    /// costs optimizations downstream and is simply untrue.
-    ///
-    /// Bounded to a small number of rounds: each round can only replace a
-    /// guess with a real answer, so a program that has not settled by then has
-    /// a cycle whose conservative reading is the correct one to keep.
-    pub fn refine_param_modes(&mut self, exprs: &[Expr]) {
-        const MAX_ROUNDS: usize = 8;
-        let defns = Self::collect_fn_defns(exprs);
-        for _ in 0..MAX_ROUNDS {
-            let mut changed = false;
-            for (name, param_names, body) in &defns {
-                let modes = self.analyze_param_modes(param_names, body);
-                match self.fn_param_modes.get(name) {
-                    Some(prev) if *prev == modes => {}
-                    _ => {
-                        self.fn_param_modes.insert(name.clone(), modes);
-                        changed = true;
-                    }
-                }
+    /// Least fixed point: start every parameter at `Borrow` and re-analyze,
+    /// only ever escalating, until nothing changes. A parameter that merely
+    /// goes round a recursive cycle is therefore read, not consumed, and the
+    /// answer does not depend on definition order. Escalation is monotone over
+    /// three modes, so this terminates.
+    fn solve_modes(&mut self, defns: &[(String, Vec<String>, Vec<Expr>)]) {
+        for (name, params, _) in defns {
+            let modes = self.fn_param_modes.entry(name.clone()).or_default();
+            if modes.len() < params.len() {
+                modes.resize(params.len(), ParamMode::Borrow);
             }
-            if !changed {
-                return;
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (name, params, body) in defns {
+                let found = self.analyze_param_modes(params, body);
+                let modes = self.fn_param_modes.get_mut(name).expect("seeded above");
+                for (mode, new) in modes.iter_mut().zip(found) {
+                    let before = *mode;
+                    Self::escalate(mode, new);
+                    changed |= *mode != before;
+                }
             }
         }
     }
@@ -879,16 +1188,9 @@ impl<'a> OwnershipChecker<'a> {
 /// caller's value is read, mutated, or consumed — so this entry point runs the
 /// same analysis for its modes alone. Diagnostics are discarded here; the
 /// dedicated pass is still what reports them.
-///
-/// Unlike the diagnostic pass, this one iterates to a fixed point. A single
-/// pass in source order has to guess at callees it has not reached yet, and it
-/// guesses `Move`; that makes the answer depend on the order two functions
-/// happen to be written in, which is not a property anything downstream should
-/// inherit. Re-running until nothing changes removes the guess.
 pub fn infer_param_modes(exprs: &[Expr]) -> HashMap<String, Vec<ParamMode>> {
     let mut checker = OwnershipChecker::new();
     let _ = checker.check_program(exprs);
-    checker.refine_param_modes(exprs);
     checker.fn_param_modes
 }
 

@@ -317,11 +317,11 @@ fn precheck_source(path: &std::path::Path, source: &str) {
     let base_dir = path.parent().unwrap_or(std::path::Path::new("."));
     let mut checker = loon_lang::check::Checker::with_base_dir(base_dir);
     let mut errors = checker.check_program(&exprs);
-    if errors.is_empty() {
+    if errors.iter().all(|e| e.code.is_warning()) {
         use loon_lang::check::ownership::OwnershipChecker;
         let mut own = OwnershipChecker::with_type_info(&checker.type_of, &checker.subst)
             .with_derived_copy_types(&checker.derived_copy_types);
-        errors = own.check_program(&checker.expanded_program);
+        errors.extend(own.check_program(&checker.expanded_program));
     }
     for err in &errors {
         loon_lang::errors::report_diagnostic(&filename, source, err);
@@ -1068,11 +1068,11 @@ fn check_file(path: &PathBuf, json: bool) {
             let mut errors = checker.check_program(&exprs);
             // Ownership check runs after type checking, on the expanded
             // program, using the inferred types so Copy types are recognized.
-            if errors.is_empty() {
+            if errors.iter().all(|e| e.code.is_warning()) {
                 use loon_lang::check::ownership::OwnershipChecker;
                 let mut own = OwnershipChecker::with_type_info(&checker.type_of, &checker.subst)
                     .with_derived_copy_types(&checker.derived_copy_types);
-                errors = own.check_program(&checker.expanded_program);
+                errors.extend(own.check_program(&checker.expanded_program));
             }
             if json {
                 // Machine interface: pure JSONL on stdout, exit codes
