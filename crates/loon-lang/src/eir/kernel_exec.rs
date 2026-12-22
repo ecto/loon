@@ -464,30 +464,48 @@ fn exec_op(op: &Op, args: &mut [KArg<'_>], regs: &mut [KVal]) -> Result<(), Erro
 fn binop(bop: BinOp, x: KVal, y: KVal) -> Result<KVal, Error> {
     let float = KVal::either_float(x, y);
     Ok(match bop {
-        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+        // True division: always a Float, also for two Ints.
+        BinOp::Div => {
+            // A zero divisor is an error in Loon, never inf or NaN; the
+            // executor declines rather than invent a value.
+            if y.as_f() == 0.0 {
+                return Err(Error("division by zero in a kernel".into()));
+            }
+            KVal::F(x.as_f() / y.as_f())
+        }
+        BinOp::Quot | BinOp::Rem | BinOp::Mod => {
+            if float {
+                return Err(Error(format!(
+                    "{bop:?} on floats is outside the kernel subset"
+                )));
+            }
+            let (a, b) = (x.as_i(), y.as_i());
+            // Integer division by zero has a decided answer in Loon (it is
+            // an error, not a silent value); the kernel subset does not get
+            // to invent a different one, so the executor declines instead.
+            if b == 0 {
+                return Err(Error("integer division by zero in a kernel".into()));
+            }
+            KVal::I(match bop {
+                BinOp::Quot => a.wrapping_div(b),
+                BinOp::Rem => a.wrapping_rem(b),
+                _ => crate::interp::floor_mod(a, b),
+            })
+        }
+        BinOp::Add | BinOp::Sub | BinOp::Mul => {
             if float {
                 let (a, b) = (x.as_f(), y.as_f());
                 KVal::F(match bop {
                     BinOp::Add => a + b,
                     BinOp::Sub => a - b,
-                    BinOp::Mul => a * b,
-                    BinOp::Div => a / b,
-                    _ => a % b,
+                    _ => a * b,
                 })
             } else {
                 let (a, b) = (x.as_i(), y.as_i());
-                // Integer division by zero has a decided answer in Loon (it is
-                // an error, not a silent value); the kernel subset does not get
-                // to invent a different one, so the executor declines instead.
-                if matches!(bop, BinOp::Div | BinOp::Rem) && b == 0 {
-                    return Err(Error("integer division by zero in a kernel".into()));
-                }
                 KVal::I(match bop {
                     BinOp::Add => a + b,
                     BinOp::Sub => a - b,
-                    BinOp::Mul => a * b,
-                    BinOp::Div => a / b,
-                    _ => a % b,
+                    _ => a * b,
                 })
             }
         }
@@ -762,6 +780,39 @@ mod tests {
             run_range(&m, id, &mut args, 0..4).expect("runs");
         }
         assert_eq!(f32s(&out), vec![12.0, 24.0, 36.0, 48.0]);
+    }
+
+    #[test]
+    fn slash_on_ints_is_a_fraction_in_a_kernel() {
+        let (m, id) = lowered("[kernel frac [i b] [put b i [/ i 4]]]", "frac");
+        let mut out = Buffer {
+            data: BufData::F32(vec![0.0; 4]),
+        };
+        {
+            let mut args = vec![KArg::Output(&mut out)];
+            run_range(&m, id, &mut args, 0..4).expect("runs");
+        }
+        assert_eq!(f32s(&out), vec![0.0, 0.25, 0.5, 0.75]);
+    }
+
+    #[test]
+    fn quot_rem_mod_in_a_kernel() {
+        let (m, id) = lowered(
+            "[kernel w [i b] [put b i [+ [* 100 [quot [- i 3] 2]] [+ [* 10 [rem [- i 3] 2]] [mod [- i 3] 2]]]]]",
+            "w",
+        );
+        let mut out = Buffer {
+            data: BufData::I32(vec![0; 2]),
+        };
+        {
+            let mut args = vec![KArg::Output(&mut out)];
+            run_range(&m, id, &mut args, 0..2).expect("runs");
+        }
+        // i=0: -3 → quot -1, rem -1, mod 1; i=1: -2 → quot -1, rem 0, mod 0.
+        match &out.data {
+            BufData::I32(v) => assert_eq!(v, &vec![-100 - 10 + 1, -100]),
+            other => panic!("expected i32, got {other:?}"),
+        }
     }
 
     #[test]

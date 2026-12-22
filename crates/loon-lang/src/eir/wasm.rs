@@ -159,6 +159,7 @@ enum WasmInstr {
     I64ExtendI32S,
     F64ReinterpretI64,
     I64ReinterpretF64,
+    F64ConvertI64S,
     // Memory (align, offset)
     I64Store(u32, u32),
     I64Load(u32, u32),
@@ -575,7 +576,44 @@ impl<'a> CompileCtx<'a> {
     /// Emit binary operation.
     fn emit_binop(&self, dst: Reg, op: BinOp, lhs: Reg, rhs: Reg, out: &mut Vec<WasmInstr>) {
         match op {
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+            BinOp::Div => {
+                // True division: the operands are ints on this backend, so
+                // convert both, divide as f64, and keep the raw f64 bits. A
+                // zero divisor traps, as i64.div_s does for `quot`: it is an
+                // error in Loon, never inf or NaN (so no NaN-box collision).
+                out.push(WasmInstr::LocalGet(rhs.0));
+                emit_unbox_int(out);
+                out.push(WasmInstr::I64Eqz);
+                out.push(WasmInstr::If(BlockType::Empty));
+                out.push(WasmInstr::Unreachable);
+                out.push(WasmInstr::End);
+                out.push(WasmInstr::LocalGet(lhs.0));
+                emit_unbox_int(out);
+                out.push(WasmInstr::F64ConvertI64S);
+                out.push(WasmInstr::LocalGet(rhs.0));
+                emit_unbox_int(out);
+                out.push(WasmInstr::F64ConvertI64S);
+                out.push(WasmInstr::F64Div);
+                out.push(WasmInstr::I64ReinterpretF64);
+                out.push(WasmInstr::LocalSet(dst.0));
+            }
+            BinOp::Mod => {
+                // Floored: ((a rem b) + b) rem b.
+                out.push(WasmInstr::LocalGet(lhs.0));
+                emit_unbox_int(out);
+                out.push(WasmInstr::LocalGet(rhs.0));
+                emit_unbox_int(out);
+                out.push(WasmInstr::I64RemS);
+                out.push(WasmInstr::LocalGet(rhs.0));
+                emit_unbox_int(out);
+                out.push(WasmInstr::I64Add);
+                out.push(WasmInstr::LocalGet(rhs.0));
+                emit_unbox_int(out);
+                out.push(WasmInstr::I64RemS);
+                emit_rebox_int(out);
+                out.push(WasmInstr::LocalSet(dst.0));
+            }
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Quot | BinOp::Rem => {
                 out.push(WasmInstr::LocalGet(lhs.0));
                 emit_unbox_int(out);
                 out.push(WasmInstr::LocalGet(rhs.0));
@@ -584,7 +622,7 @@ impl<'a> CompileCtx<'a> {
                     BinOp::Add => out.push(WasmInstr::I64Add),
                     BinOp::Sub => out.push(WasmInstr::I64Sub),
                     BinOp::Mul => out.push(WasmInstr::I64Mul),
-                    BinOp::Div => out.push(WasmInstr::I64DivS),
+                    BinOp::Quot => out.push(WasmInstr::I64DivS),
                     BinOp::Rem => out.push(WasmInstr::I64RemS),
                     _ => unreachable!(),
                 }
@@ -1367,6 +1405,9 @@ fn emit_wasm_instr(
         WasmInstr::F64ReinterpretI64 => {
             f.instruction(&Instruction::F64ReinterpretI64);
         }
+        WasmInstr::F64ConvertI64S => {
+            f.instruction(&Instruction::F64ConvertI64S);
+        }
         WasmInstr::I64ReinterpretF64 => {
             f.instruction(&Instruction::I64ReinterpretF64);
         }
@@ -1767,6 +1808,22 @@ mod tests {
     }
 
     /// The emitted binary must still validate with tail calls enabled.
+    #[test]
+    fn division_ops_module_validates() {
+        // `/` (zero check + f64 convert + div), quot, rem and mod
+        // must all produce a well-typed module.
+        let src = "[fn f [a b] [/ a b]] [fn g [a b] [+ [quot a b] [+ [rem a b] [mod a b]]]] \
+                   [fn main [] [println [f 7 2]] [println [g -7 2]]]";
+        let exprs = crate::parser::parse(src).expect("parses");
+        let mut checker = crate::check::Checker::new();
+        checker.check_program(&exprs);
+        let module = crate::eir::lower::lower(&checker);
+        let bytes = WasmBackend.compile(&module).expect("compilation failed");
+        wasmparser::Validator::new()
+            .validate_all(&bytes)
+            .unwrap_or_else(|e| panic!("invalid wasm: {e}"));
+    }
+
     #[test]
     fn tail_call_module_validates() {
         let module = make_mutual_tail_module();

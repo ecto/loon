@@ -2035,38 +2035,50 @@ impl Vm {
                 }
             }
             BinOp::Div => {
-                if a.is_int() && b.is_int() {
-                    let bv = b.as_int();
-                    if bv == 0 {
-                        return Err(VmError::new(VmErrorKind::DivideByZero("division"))
-                            .with_span(self.current_span));
+                // True division: always a Float, also for two Ints.
+                let f = |v: Val| {
+                    if v.is_float() {
+                        v.as_float()
+                    } else {
+                        v.as_int() as f64
                     }
-                    Val::int(a.as_int() / bv)
-                } else {
-                    let af = if a.is_float() {
-                        a.as_float()
-                    } else {
-                        a.as_int() as f64
-                    };
-                    let bf = if b.is_float() {
-                        b.as_float()
-                    } else {
-                        b.as_int() as f64
-                    };
-                    Val::float(af / bf)
+                };
+                let d = f(b);
+                // A zero divisor is an error, never inf or NaN.
+                if d == 0.0 {
+                    return Err(VmError::new(VmErrorKind::DivideByZero("division"))
+                        .with_span(self.current_span));
                 }
+                Val::float(f(a) / d)
             }
-            BinOp::Rem => {
-                if a.is_int() && b.is_int() {
-                    let bv = b.as_int();
-                    if bv == 0 {
-                        return Err(VmError::new(VmErrorKind::DivideByZero("modulo"))
-                            .with_span(self.current_span));
-                    }
-                    Val::int(a.as_int() % bv)
-                } else {
-                    Val::UNIT
+            BinOp::Quot | BinOp::Rem | BinOp::Mod => {
+                if !(a.is_int() && b.is_int()) {
+                    return Err(VmError::new(VmErrorKind::BuiltinType(format!(
+                        "{} requires integers",
+                        match op {
+                            BinOp::Quot => "quot",
+                            BinOp::Rem => "%",
+                            _ => "mod",
+                        }
+                    )))
+                    .with_span(self.current_span));
                 }
+                let (av, bv) = (a.as_int(), b.as_int());
+                if bv == 0 {
+                    let what = if op == BinOp::Quot {
+                        "division"
+                    } else {
+                        "modulo"
+                    };
+                    return Err(
+                        VmError::new(VmErrorKind::DivideByZero(what)).with_span(self.current_span)
+                    );
+                }
+                Val::int(match op {
+                    BinOp::Quot => av.wrapping_div(bv),
+                    BinOp::Rem => av.wrapping_rem(bv),
+                    _ => crate::interp::floor_mod(av, bv),
+                })
             }
             BinOp::Eq => Val::bool(self.val_eq(a, b)),
             BinOp::Ne => Val::bool(!self.val_eq(a, b)),
@@ -5508,11 +5520,11 @@ mod tests {
 
     #[test]
     fn vm_int_divide_by_zero_raises() {
-        // Integer / and % by zero must ERROR, not silently return () — the
+        // Integer quot and % by zero must ERROR, not silently return () — the
         // same silent-failure class as unhandled effects. Matches the
         // interpreter's "division by zero" / "modulo by zero" wording.
-        let derr = eval_eir("[fn main [] [println [/ 5 0]]]")
-            .expect_err("[/ 5 0] should error, not return ()");
+        let derr = eval_eir("[fn main [] [println [quot 5 0]]]")
+            .expect_err("[quot 5 0] should error, not return ()");
         assert!(
             matches!(derr.kind, VmErrorKind::DivideByZero("division")),
             "got: {derr}"
@@ -5528,11 +5540,19 @@ mod tests {
         assert!(merr.to_string().contains("modulo by zero"), "got: {merr}");
 
         // Non-zero divisors still work.
-        assert_eq!(run("[/ 17 5]").as_int(), 3);
+        assert_eq!(run("[quot 17 5]").as_int(), 3);
+        assert_eq!(run("[mod -17 5]").as_int(), 3);
         assert_eq!(run("[% 17 5]").as_int(), 2);
 
-        // Float division by zero is IEEE infinity, NOT an error.
-        assert!(run("[/ 1.0 0.0]").as_float().is_infinite());
+        // `/` by zero raises too, for Int and Float alike: never inf or NaN.
+        for src in ["[/ 1.0 0.0]", "[/ 1 0]", "[/ 0.0 0.0]"] {
+            let e = eval_eir(&format!("[fn main [] [println {src}]]"))
+                .expect_err("`/` by zero should error");
+            assert!(
+                matches!(e.kind, VmErrorKind::DivideByZero("division")),
+                "{src}: {e}"
+            );
+        }
     }
 
     #[test]

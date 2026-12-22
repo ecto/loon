@@ -105,7 +105,7 @@
     [if [= d -4] 5 [if [= d -5] 2 [if [= d -6] 1 0]]]]]]]]
 [fn gscore [q k t] [+ [* [nth q 0] [nth [nth k t] 0]] [* [nth q 1] [nth [nth k t] 1]]]]
 [fn gav [p v d]
-  [/ [+ [+ [* [nth p 0] [nth [nth v 0] d]] [* [nth p 1] [nth [nth v 1] d]]]
+  [quot [+ [+ [* [nth p 0] [nth [nth v 0] d]] [* [nth p 1] [nth [nth v 1] d]]]
         [+ [* [nth p 2] [nth [nth v 2] d]] [* [nth p 3] [nth [nth v 3] d]]]] 256]]
 [fn attention [q k v]
   [let s0 [gscore q k 0]] [let s1 [gscore q k 1]]
@@ -114,7 +114,7 @@
   [let e0 [gexp [- s0 m]]] [let e1 [gexp [- s1 m]]]
   [let e2 [gexp [- s2 m]]] [let e3 [gexp [- s3 m]]]
   [let sm [+ [+ e0 e1] [+ e2 e3]]]
-  [let p #[[/ [* e0 256] sm] [/ [* e1 256] sm] [/ [* e2 256] sm] [/ [* e3 256] sm]]]
+  [let p #[[quot [* e0 256] sm] [quot [* e1 256] sm] [quot [* e2 256] sm] [quot [* e3 256] sm]]]
   #[[gav p v 0] [gav p v 1]]]
 
 [fn main []

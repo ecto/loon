@@ -7,7 +7,7 @@
 ; against a pure-Loon memory model.
 ; ─────────────────────────────────────────────────────────────────────────
 
-[fn clog2-go [n acc] [if [<= n 1] acc [clog2-go [/ [+ n 1] 2] [+ acc 1]]]]
+[fn clog2-go [n acc] [if [<= n 1] acc [clog2-go [quot [+ n 1] 2] [+ acc 1]]]]
 [fn clog2 [n] [clog2-go n 0]]
 
 ; ── L0 IR  (+ Index expr, + Mem decl, + MemNb indexed write) ─────────────

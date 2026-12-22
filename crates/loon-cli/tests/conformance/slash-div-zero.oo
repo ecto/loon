@@ -1,0 +1,6 @@
+; `/` by zero must NOT return a value on any backend, even though `/` is
+; float division: an inf or NaN flowing silently into a dimension is worse
+; than failing at the division. The EIR VM (the oracle) and the interpreter
+; raise "division by zero"; wasm traps. Stdout stays empty on all three.
+[fn main []
+  [println [/ 1 0]]]

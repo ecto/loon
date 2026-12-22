@@ -1,0 +1,4 @@
+; `/` by a Float zero is an error too, not IEEE inf: same contract as
+; slash-div-zero.oo, with both operands Float.
+[fn main []
+  [println [/ 1.0 0.0]]]

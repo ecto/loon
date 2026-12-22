@@ -83,6 +83,8 @@ struct Compiler {
     /// Names of functions whose result is a float (computed by a pre-pass), so
     /// call sites can be classified by `expr_is_float`.
     float_return_fns: std::collections::HashSet<String>,
+    /// Per top-level fn, the parameters inferred float from its call sites.
+    float_params: HashMap<String, std::collections::HashSet<String>>,
     /// Functions whose result is a boolean (greatest-fixpoint pass), so call
     /// sites format as `true`/`false`.
     bool_return_fns: std::collections::HashSet<String>,
@@ -179,6 +181,8 @@ enum WasmInstruction {
     F64ConvertI64S,
     I64ReinterpretF64,
     F64ReinterpretI64,
+    /// Trap. Used where Loon raises a runtime error (e.g. `/` by zero).
+    Unreachable,
     LocalGet(u32),
     LocalSet(u32),
     LocalTee(u32),
@@ -286,6 +290,9 @@ fn emit_instruction(f: &mut Function, instr: &WasmInstruction) {
         }
         WasmInstruction::F64Ge => {
             f.instruction(&Instruction::F64Ge);
+        }
+        WasmInstruction::Unreachable => {
+            f.instruction(&Instruction::Unreachable);
         }
         WasmInstruction::F64Eq => {
             f.instruction(&Instruction::F64Eq);
@@ -471,6 +478,7 @@ impl Compiler {
             adt_constructors: HashMap::new(),
             adt_float_fields: HashMap::new(),
             float_return_fns: std::collections::HashSet::new(),
+            float_params: HashMap::new(),
             bool_return_fns: std::collections::HashSet::new(),
             handler_op_ids: HashMap::new(),
             uses_handlers: false,
@@ -802,6 +810,7 @@ impl Compiler {
         }
         // With ADT field float-ness known, determine which functions return a
         // float so call sites classify correctly.
+        self.compute_float_params(exprs);
         self.compute_float_return_fns(exprs);
         self.compute_bool_return_fns(exprs);
         self.uses_handlers = exprs.iter().any(Self::contains_handle);
@@ -1245,11 +1254,13 @@ impl Compiler {
                 };
                 match &head.kind {
                     ExprKind::Symbol(op) => match op.as_str() {
-                        "+" | "-" | "*" | "/" => {
+                        "+" | "-" | "*" => {
                             items.len() >= 3
                                 && (self.expr_is_float(&items[1], floats)
                                     || self.expr_is_float(&items[2], floats))
                         }
+                        // True division: always a float.
+                        "/" => items.len() >= 3,
                         "do" => items.last().is_some_and(|e| self.expr_is_float(e, floats)),
                         "if" => items.len() >= 3 && self.expr_is_float(&items[2], floats),
                         "let" => items.last().is_some_and(|e| self.expr_is_float(e, floats)),
@@ -1363,9 +1374,80 @@ impl Compiler {
             }
         }
     }
+    /// Pre-pass populating `float_params`: a top-level fn's parameter is a
+    /// float when some call site passes a float and none passes an Int
+    /// literal. Without it a float parameter's bits went through i64
+    /// arithmetic (so `[* span span]` was garbage and `/` could see a zero).
+    fn compute_float_params(&mut self, exprs: &[Expr]) {
+        let mut defs: HashMap<String, Vec<String>> = HashMap::new();
+        for e in exprs {
+            let ExprKind::List(items) = &e.kind else {
+                continue;
+            };
+            let is_fn =
+                matches!(items.first().map(|i| &i.kind), Some(ExprKind::Symbol(s)) if s == "fn");
+            let (Some(ExprKind::Symbol(name)), Some(ExprKind::List(ps))) =
+                (items.get(1).map(|i| &i.kind), items.get(2).map(|i| &i.kind))
+            else {
+                continue;
+            };
+            let names: Option<Vec<String>> = ps
+                .iter()
+                .map(|p| match &p.kind {
+                    ExprKind::Symbol(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect();
+            if let (true, Some(names)) = (is_fn, names) {
+                defs.insert(name.clone(), names);
+            }
+        }
+        // (fn, param index) → (some call passes a float, some passes an Int)
+        let mut seen: HashMap<(String, usize), (bool, bool)> = HashMap::new();
+        let empty = std::collections::HashSet::new();
+        fn walk(
+            c: &Compiler,
+            e: &Expr,
+            defs: &HashMap<String, Vec<String>>,
+            empty: &std::collections::HashSet<String>,
+            seen: &mut HashMap<(String, usize), (bool, bool)>,
+        ) {
+            let ExprKind::List(items) = &e.kind else {
+                return;
+            };
+            if let Some(ExprKind::Symbol(n)) = items.first().map(|i| &i.kind) {
+                if let Some(ps) = defs.get(n) {
+                    if items.len() - 1 == ps.len() {
+                        for (i, a) in items[1..].iter().enumerate() {
+                            let slot = seen.entry((n.clone(), i)).or_default();
+                            if matches!(a.kind, ExprKind::Int(_)) {
+                                slot.1 = true;
+                            } else if c.expr_is_float(a, empty) {
+                                slot.0 = true;
+                            }
+                        }
+                    }
+                }
+            }
+            for i in items {
+                walk(c, i, defs, empty, seen);
+            }
+        }
+        for e in exprs {
+            walk(self, e, &defs, &empty, &mut seen);
+        }
+        for ((n, i), (float, int)) in seen {
+            if float && !int {
+                self.float_params
+                    .entry(n.clone())
+                    .or_default()
+                    .insert(defs[&n][i].clone());
+            }
+        }
+    }
     /// Fixpoint pass populating `float_return_fns`: a function returns a float
-    /// when its result expression is float (ignoring float-typed parameters,
-    /// which the samples in scope don't rely on).
+    /// when its result expression is float, counting the parameters that
+    /// `compute_float_params` inferred float.
     fn compute_float_return_fns(&mut self, exprs: &[Expr]) {
         let defs: Vec<(String, Expr)> = exprs
             .iter()
@@ -1388,7 +1470,8 @@ impl Compiler {
         loop {
             let mut changed = false;
             for (name, body) in &defs {
-                if !self.float_return_fns.contains(name) && self.expr_is_float(body, &empty) {
+                let floats = self.float_params.get(name).unwrap_or(&empty);
+                if !self.float_return_fns.contains(name) && self.expr_is_float(body, floats) {
                     self.float_return_fns.insert(name.clone());
                     changed = true;
                 }
@@ -1562,6 +1645,10 @@ impl Compiler {
             string_locals: std::collections::HashSet::new(),
             fn_locals: std::collections::HashSet::new(),
         };
+        // Parameters inferred float from call sites (see compute_float_params).
+        if let Some(fp) = ctx.compiler.float_params.get(key) {
+            ctx.float_locals.extend(fp.iter().cloned());
+        }
         for (i, p) in params.iter().enumerate() {
             if let ClosureParam::Simple(s) = p {
                 ctx.locals.insert(s.clone(), i as u32);
@@ -2404,12 +2491,59 @@ impl<'a> FnCtx<'a> {
                     return self.compile_num_binop(&items[1], &items[2], I64GeS, F64Ge, true);
                 }
                 "/" => {
-                    use WasmInstruction::*;
-                    return self.compile_num_binop(&items[1], &items[2], I64DivS, F64Div, false);
+                    // True division: always f64, also for two ints. A zero
+                    // divisor traps (an error in Loon, never inf or NaN), as
+                    // i64.div_s does for `quot`. Both operands are evaluated
+                    // first, left to right, into locals.
+                    let (fa, fb) = (self.expr_is_float(&items[1]), self.expr_is_float(&items[2]));
+                    let (ta, tb) = (self.alloc_local(), self.alloc_local());
+                    self.compile_expr(&items[1])?;
+                    self.instructions.push(WasmInstruction::LocalSet(ta));
+                    self.compile_expr(&items[2])?;
+                    self.instructions.push(WasmInstruction::LocalSet(tb));
+                    let to_f64 = |f: bool| {
+                        if f {
+                            WasmInstruction::F64ReinterpretI64
+                        } else {
+                            WasmInstruction::F64ConvertI64S
+                        }
+                    };
+                    self.instructions.push(WasmInstruction::LocalGet(tb));
+                    self.instructions.push(to_f64(fb));
+                    self.instructions.push(WasmInstruction::F64Const(0.0));
+                    self.instructions.push(WasmInstruction::F64Eq);
+                    self.instructions
+                        .push(WasmInstruction::If(BlockType::Empty));
+                    self.instructions.push(WasmInstruction::Unreachable);
+                    self.instructions.push(WasmInstruction::End);
+                    self.instructions.push(WasmInstruction::LocalGet(ta));
+                    self.instructions.push(to_f64(fa));
+                    self.instructions.push(WasmInstruction::LocalGet(tb));
+                    self.instructions.push(to_f64(fb));
+                    self.instructions.push(WasmInstruction::F64Div);
+                    self.instructions.push(WasmInstruction::I64ReinterpretF64);
+                    return Ok(());
                 }
-                "%" | "mod" => {
+                "quot" | "%" | "rem" => {
                     self.compile_expr(&items[1])?;
                     self.compile_expr(&items[2])?;
+                    self.instructions.push(if s == "quot" {
+                        WasmInstruction::I64DivS
+                    } else {
+                        WasmInstruction::I64RemS
+                    });
+                    return Ok(());
+                }
+                "mod" => {
+                    // Floored: ((a rem b) + b) rem b.
+                    let b = self.alloc_local();
+                    self.compile_expr(&items[1])?;
+                    self.compile_expr(&items[2])?;
+                    self.instructions.push(WasmInstruction::LocalTee(b));
+                    self.instructions.push(WasmInstruction::I64RemS);
+                    self.instructions.push(WasmInstruction::LocalGet(b));
+                    self.instructions.push(WasmInstruction::I64Add);
+                    self.instructions.push(WasmInstruction::LocalGet(b));
                     self.instructions.push(WasmInstruction::I64RemS);
                     return Ok(());
                 }

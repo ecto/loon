@@ -29,7 +29,7 @@
 [fn main []
   [let n 4096]
   [let chunks 64]
-  [let width [/ n chunks]]
+  [let width [quot n chunks]]
   
   [let src [buf [range 0 n]]]
   [let mut partials [buf-zeros chunks]]
@@ -41,5 +41,5 @@
   [let total [sum [Place.read partials]]]
   
   [IO.println [str "sum of 0.." n " = " total]]
-  [IO.println [str "expected      = " [/ [* [- n 1] n] 2]]]
+  [IO.println [str "expected      = " [quot [* [- n 1] n] 2]]]
   [IO.println [str "stats: " [Place.stats]]]]

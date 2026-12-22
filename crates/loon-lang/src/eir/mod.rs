@@ -309,10 +309,15 @@ pub enum Lit {
 /// Binary operator tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinOp {
+    // The discriminants are the boot-image ABI (`eir/image.rs`, pinned by
+    // `tests/boot_image.rs`): append new ops, never reorder.
     Add,
     Sub,
     Mul,
-    Div,
+    /// Integer division, truncating toward zero (`quot`). Tag 3 was `/`'s
+    /// tag when `/` on two Ints truncated, so old images keep their meaning.
+    Quot,
+    /// Remainder of `Quot` (sign of the dividend): `%` / `rem`.
     Rem,
     Eq,
     Ne,
@@ -323,6 +328,10 @@ pub enum BinOp {
     And,
     Or,
     Concat,
+    /// True division (`/`): always a Float, also for two Ints.
+    Div,
+    /// Floored modulo (`mod`): the sign of the divisor.
+    Mod,
 }
 
 /// Unary operator tag.

@@ -165,7 +165,7 @@
 [fn coll-len [v]
   [match v
     [VVec xs] [len xs] [VStr s] [len s]
-    [VMap kvs] [/ [len kvs] 2] [VSet es] [len es] _ 0]]
+    [VMap kvs] [quot [len kvs] 2] [VSet es] [len es] _ 0]]
 
 ; Wrap a host vector of loon strings as a VVec of VStr.
 [fn wrap-strs [xs]
@@ -176,7 +176,7 @@
   [if [streq nm "+"] [VInt [+ a b]]
     [if [streq nm "-"] [VInt [- a b]]
       [if [streq nm "*"] [VInt [* a b]]
-        [VInt [/ a b]]]]]]
+        [VInt [quot a b]]]]]]
 
 [fn apply-cmp [nm vals]
   [let a [vint [nth vals 0]]]

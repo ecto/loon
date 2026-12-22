@@ -3,7 +3,7 @@
 [fn main []
   [println [+ [* 6 7] [- 10 8]]]
   [println [% 17 5]]
-  [println [/ 84 2]]
+  [println [quot 84 2]]
   [println [* 2.5 4.0]]
   [println [+ 0.5 0.25]]
   [println [< 3 4]]

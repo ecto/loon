@@ -439,6 +439,9 @@ impl Emitter<'_> {
                     | BinOp::And
                     | BinOp::Or => Ty::Bool,
                     BinOp::Concat => return err("a kernel cannot concatenate strings"),
+                    // True division: always a float, also for two ints.
+                    BinOp::Div => Ty::F32,
+                    BinOp::Quot | BinOp::Rem | BinOp::Mod => Ty::I32,
                     _ => Ty::join(
                         self.ty_opt(*a).unwrap_or(Ty::F32),
                         self.ty_opt(*b).unwrap_or(Ty::F32),
@@ -706,22 +709,21 @@ impl Emitter<'_> {
     }
 
     fn binop(&self, bop: BinOp, a: Reg, b: Reg) -> Result<String, Error> {
-        let joined = Ty::join(self.ty(a), self.ty(b));
+        // `/` always divides as floats; quot / rem / mod always as ints.
+        let joined = match bop {
+            BinOp::Div => Ty::F32,
+            BinOp::Quot | BinOp::Rem | BinOp::Mod => Ty::I32,
+            _ => Ty::join(self.ty(a), self.ty(b)),
+        };
         let (x, y) = (self.read_as(a, joined), self.read_as(b, joined));
         Ok(match bop {
             BinOp::Add => format!("({x} + {y})"),
             BinOp::Sub => format!("({x} - {y})"),
             BinOp::Mul => format!("({x} * {y})"),
-            BinOp::Div => format!("({x} / {y})"),
-            BinOp::Rem => {
-                if joined == Ty::F32 {
-                    // WGSL's `%` is defined for floats, but naming the intent
-                    // keeps the emitted shader readable.
-                    format!("({x} % {y})")
-                } else {
-                    format!("({x} % {y})")
-                }
-            }
+            BinOp::Div | BinOp::Quot => format!("({x} / {y})"),
+            BinOp::Rem => format!("({x} % {y})"),
+            // Floored: the sign of the divisor.
+            BinOp::Mod => format!("((({x} % {y}) + {y}) % {y})"),
             BinOp::Eq => format!("({x} == {y})"),
             BinOp::Ne => format!("({x} != {y})"),
             BinOp::Lt => format!("({x} < {y})"),
@@ -1007,6 +1009,34 @@ mod tests {
         for f in ["sqrt(", "abs(", "sin(", "exp("] {
             assert!(wgsl.contains(f), "expected {f} in:\n{wgsl}");
         }
+        validate(&wgsl);
+    }
+
+    #[test]
+    fn slash_on_ints_divides_as_floats() {
+        // `/` is true division: `[/ i 4]` is a fraction, so both operands
+        // are converted and the result is f32.
+        let wgsl = emit_kernel(
+            "[kernel frac [i b] [put b i [/ i 4]]]",
+            "frac",
+            &[ArgKind::output(DType::F32)],
+        )
+        .expect("emits");
+        assert!(
+            wgsl.contains("f32("),
+            "expected an f32 conversion in:\n{wgsl}"
+        );
+        validate(&wgsl);
+    }
+
+    #[test]
+    fn quot_rem_mod_stay_integer() {
+        let wgsl = emit_kernel(
+            "[kernel wrap [i b] [put b i [+ [quot i 2] [+ [rem i 3] [mod [- i 5] 3]]]]]",
+            "wrap",
+            &[ArgKind::output(DType::I32)],
+        )
+        .expect("emits");
         validate(&wgsl);
     }
 

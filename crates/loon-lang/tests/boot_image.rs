@@ -15,7 +15,9 @@ fn binop_tags_are_pinned() {
         (BinOp::Add, 0),
         (BinOp::Sub, 1),
         (BinOp::Mul, 2),
-        (BinOp::Div, 3),
+        // Tag 3 is truncating int division, as it always was; it is named
+        // `Quot` now that `/` is true division (tag 14).
+        (BinOp::Quot, 3),
         (BinOp::Rem, 4),
         (BinOp::Eq, 5),
         (BinOp::Ne, 6),
@@ -26,6 +28,8 @@ fn binop_tags_are_pinned() {
         (BinOp::And, 11),
         (BinOp::Or, 12),
         (BinOp::Concat, 13),
+        (BinOp::Div, 14),
+        (BinOp::Mod, 15),
     ];
     for (op, tag) in expected {
         assert_eq!(

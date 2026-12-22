@@ -1,7 +1,7 @@
 ; Prelude Option/Result plus the postfix ? operator inside try.
 ; expect-fail: wasm — the prelude Option/Result constructors are not
 ; registered in codegen ("unknown function 'Err'"); clean rejection.
-[fn half [n] [if [= [% n 2] 0] [Ok [/ n 2]] [Err "odd"]]]
+[fn half [n] [if [= [% n 2] 0] [Ok [quot n 2]] [Err "odd"]]]
 [fn run [n] [let h [half n]?] [Ok [+ h 1]]]
 [fn unwrap-or [o d] [match o [Some x] x None d]]
 [fn main []

@@ -273,30 +273,47 @@ pub fn register_builtins(env: &mut Env) {
         Ok(acc)
     });
 
+    // `/` is true division: always a Float, also for two Ints. A zero
+    // divisor (0, 0.0 or -0.0) is an error, never inf or NaN.
     builtin!(env, "/", 2, |_, args: &[Value]| {
-        match (&args[0], &args[1]) {
-            (Value::Int(a), Value::Int(b)) => {
-                if *b == 0 {
-                    return Err(err("division by zero"));
-                }
-                Ok(Value::Int(a.wrapping_div(*b)))
-            }
-            (Value::Float(a), Value::Float(b)) => Ok(Value::Float(a / b)),
-            (Value::Float(a), Value::Int(b)) => Ok(Value::Float(a / *b as f64)),
-            (Value::Int(a), Value::Float(b)) => Ok(Value::Float(*a as f64 / b)),
+        let f = |v: &Value| match v {
+            Value::Int(n) => Some(*n as f64),
+            Value::Float(x) => Some(*x),
+            _ => None,
+        };
+        match (f(&args[0]), f(&args[1])) {
+            (Some(_), Some(b)) if b == 0.0 => Err(err("division by zero")),
+            (Some(a), Some(b)) => Ok(Value::Float(a / b)),
             _ => Err(err("/ requires numbers")),
         }
     });
 
-    builtin!(env, "%", 2, |_, args: &[Value]| {
+    // `quot`: integer division, truncating toward zero.
+    builtin!(env, "quot", 2, |_, args: &[Value]| {
         match (&args[0], &args[1]) {
-            (Value::Int(a), Value::Int(b)) => {
-                if *b == 0 {
-                    return Err(err("modulo by zero"));
-                }
-                Ok(Value::Int(a.wrapping_rem(*b)))
+            (Value::Int(_), Value::Int(0)) => Err(err("division by zero")),
+            (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a.wrapping_div(*b))),
+            _ => Err(err("quot requires integers")),
+        }
+    });
+
+    // `%` / `rem`: remainder of `quot` (sign of the dividend).
+    for name in ["%", "rem"] {
+        builtin!(env, name, 2, |_, args: &[Value]| {
+            match (&args[0], &args[1]) {
+                (Value::Int(_), Value::Int(0)) => Err(err("modulo by zero")),
+                (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a.wrapping_rem(*b))),
+                _ => Err(err("% requires integers")),
             }
-            _ => Err(err("% requires integers")),
+        });
+    }
+
+    // `mod`: floored modulo (sign of the divisor).
+    builtin!(env, "mod", 2, |_, args: &[Value]| {
+        match (&args[0], &args[1]) {
+            (Value::Int(_), Value::Int(0)) => Err(err("modulo by zero")),
+            (Value::Int(a), Value::Int(b)) => Ok(Value::Int(crate::interp::floor_mod(*a, *b))),
+            _ => Err(err("mod requires integers")),
         }
     });
 

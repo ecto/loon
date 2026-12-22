@@ -33,8 +33,8 @@
 //! `ENTRY_TRAMPOLINE`.
 
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::types::I64;
-use cranelift_codegen::ir::{AbiParam, Function, InstBuilder, Signature, UserFuncName};
+use cranelift_codegen::ir::types::{F64, I64};
+use cranelift_codegen::ir::{AbiParam, Function, InstBuilder, MemFlags, Signature, UserFuncName};
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
@@ -722,7 +722,8 @@ fn compile_binop(
     b: cranelift_codegen::ir::Value,
 ) -> cranelift_codegen::ir::Value {
     match op {
-        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+        BinOp::Div => compile_true_div(builder, a, b),
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Quot | BinOp::Rem | BinOp::Mod => {
             compile_int_arith(builder, op, a, b)
         }
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
@@ -754,6 +755,30 @@ fn compile_binop(
     }
 }
 
+/// True division of two ints: convert both to f64, divide, and return the
+/// raw f64 bits (a float `Val`). A zero divisor returns UNIT, as integer
+/// division does here; it is never inf or NaN. With the divisor nonzero,
+/// two ints cannot produce a NaN, so no NaN-box tag can appear.
+fn compile_true_div(
+    builder: &mut FunctionBuilder,
+    a: cranelift_codegen::ir::Value,
+    b: cranelift_codegen::ir::Value,
+) -> cranelift_codegen::ir::Value {
+    let payload_mask = builder.ins().iconst(I64, PAYLOAD as i64);
+    let a_payload = builder.ins().band(a, payload_mask);
+    let b_payload = builder.ins().band(b, payload_mask);
+    let a_ext = sign_extend_48(builder, a_payload);
+    let b_ext = sign_extend_48(builder, b_payload);
+    let zero = builder.ins().iconst(I64, 0);
+    let is_zero = builder.ins().icmp(IntCC::Equal, b_ext, zero);
+    let af = builder.ins().fcvt_from_sint(F64, a_ext);
+    let bf = builder.ins().fcvt_from_sint(F64, b_ext);
+    let q = builder.ins().fdiv(af, bf);
+    let bits = builder.ins().bitcast(I64, MemFlags::new(), q);
+    let unit = builder.ins().iconst(I64, VAL_UNIT as i64);
+    builder.ins().select(is_zero, unit, bits)
+}
+
 /// Compile integer arithmetic: extract payloads, compute, re-box.
 fn compile_int_arith(
     builder: &mut FunctionBuilder,
@@ -777,25 +802,27 @@ fn compile_int_arith(
         BinOp::Add => builder.ins().iadd(a_ext, b_ext),
         BinOp::Sub => builder.ins().isub(a_ext, b_ext),
         BinOp::Mul => builder.ins().imul(a_ext, b_ext),
-        BinOp::Div => {
-            // Division by zero check: if b is 0, return UNIT.
+        BinOp::Quot | BinOp::Rem | BinOp::Mod => {
+            // Division by zero returns UNIT. Divide by 1 in that case so
+            // sdiv / srem never trap; the select discards the result.
             let zero = builder.ins().iconst(I64, 0);
+            let one = builder.ins().iconst(I64, 1);
             let is_zero = builder.ins().icmp(IntCC::Equal, b_ext, zero);
             let unit = builder.ins().iconst(I64, VAL_UNIT as i64);
-            let div_result = builder.ins().sdiv(a_ext, b_ext);
-            // Re-box the division result.
-            let div_payload = builder.ins().band(div_result, payload_mask);
-            let div_boxed = builder.ins().bor(div_payload, base_int);
-            return builder.ins().select(is_zero, unit, div_boxed);
-        }
-        BinOp::Rem => {
-            let zero = builder.ins().iconst(I64, 0);
-            let is_zero = builder.ins().icmp(IntCC::Equal, b_ext, zero);
-            let unit = builder.ins().iconst(I64, VAL_UNIT as i64);
-            let rem_result = builder.ins().srem(a_ext, b_ext);
-            let rem_payload = builder.ins().band(rem_result, payload_mask);
-            let rem_boxed = builder.ins().bor(rem_payload, base_int);
-            return builder.ins().select(is_zero, unit, rem_boxed);
+            let b_safe = builder.ins().select(is_zero, one, b_ext);
+            let r = match op {
+                BinOp::Quot => builder.ins().sdiv(a_ext, b_safe),
+                BinOp::Rem => builder.ins().srem(a_ext, b_safe),
+                // Floored: ((a rem b) + b) rem b.
+                _ => {
+                    let r = builder.ins().srem(a_ext, b_safe);
+                    let r = builder.ins().iadd(r, b_safe);
+                    builder.ins().srem(r, b_safe)
+                }
+            };
+            let payload = builder.ins().band(r, payload_mask);
+            let boxed = builder.ins().bor(payload, base_int);
+            return builder.ins().select(is_zero, unit, boxed);
         }
         _ => unreachable!(),
     };
@@ -1351,9 +1378,26 @@ mod tests {
 
     #[test]
     fn compile_division() {
-        let result = eval_native("[/ 10 3]").unwrap();
-        assert!(result.is_int());
-        assert_eq!(result.as_int(), 3);
+        // `/` is true division: a float, also for two ints.
+        let result = eval_native("[/ 10 4]").unwrap();
+        assert!(result.is_float());
+        assert_eq!(result.as_float(), 2.5);
+        // A zero divisor is not inf or NaN: it returns UNIT here, as
+        // integer division does, and must not trap.
+        assert!(eval_native("[/ 1 0]").unwrap().is_unit());
+        assert!(eval_native("[/ 0 0]").unwrap().is_unit());
+    }
+
+    #[test]
+    fn compile_quot_and_mod() {
+        let q = eval_native("[quot -7 2]").unwrap();
+        assert!(q.is_int());
+        assert_eq!(q.as_int(), -3);
+        assert_eq!(eval_native("[mod -7 2]").unwrap().as_int(), 1);
+        assert_eq!(eval_native("[mod 7 -2]").unwrap().as_int(), -1);
+        // A zero divisor returns UNIT here; it must not trap the process.
+        assert!(eval_native("[quot 1 0]").unwrap().is_unit());
+        assert!(eval_native("[mod 1 0]").unwrap().is_unit());
     }
 
     #[test]

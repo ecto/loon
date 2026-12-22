@@ -77,7 +77,7 @@
 [fn tdot-g [w x k i acc]
   [if [>= i k] acc [tdot-g w x k [+ i 1] [+ acc [tsel [nth w i] [nth x i]]]]]]
 [fn tdot [w x k] [tdot-g w x k 0 0]]
-[fn requant [w x k scale sh] [/ [* [tdot w x k] scale] [ipow2 sh]]]
+[fn requant [w x k scale sh] [quot [* [tdot w x k] scale] [ipow2 sh]]]
 
 [fn main []
   [println "=== loon-hdl: ternary-weight x int8 MAC lane (BitNet b1.58), k=8 ==="]
