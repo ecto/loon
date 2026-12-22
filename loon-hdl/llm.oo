@@ -7,7 +7,7 @@
 ; co-simulated bit-exact against a pure-Loon quantized-linear golden model.
 ; ─────────────────────────────────────────────────────────────────────────
 
-[fn clog2-go [n acc] [if [<= n 1] acc [clog2-go [/ [+ n 1] 2] [+ acc 1]]]]
+[fn clog2-go [n acc] [if [<= n 1] acc [clog2-go [quot [+ n 1] 2] [+ acc 1]]]]
 [fn clog2 [n] [clog2-go n 0]]
 [fn vcat [xs ys] [fold xs [fn [acc x] [conj acc x]] ys]]
 
@@ -102,7 +102,7 @@
 [fn ipow2 [sh] [ipow2-go sh 1]]
 ; requant: arithmetic shift = floor-div by 2^sh; for non-negative scaled this
 ; matches Verilog >>> exactly (the golden model DEFINES the rounding mode).
-[fn requant [w x k scale sh] [/ [* [qdot w x k] scale] [ipow2 sh]]]
+[fn requant [w x k scale sh] [quot [* [qdot w x k] scale] [ipow2 sh]]]
 
 [fn main []
   [println "=== loon-hdl: quantized linear lane (int4 W x int8 x), k=8 ==="]

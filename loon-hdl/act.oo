@@ -58,8 +58,8 @@
 ; ── golden model: the SAME PWL, pure Loon (signed / truncates toward 0) ──
 [fn act-ref [x]
   [if [>= x 64] x
-    [if [>= x 0] [/ [* 3 x] 4]
-      [if [>= x -64] [/ x 4] 0]]]]
+    [if [>= x 0] [quot [* 3 x] 4]
+      [if [>= x -64] [quot x 4] 0]]]]
 
 [fn show [x] [println [str "  x=" x "  ->  y=" [act-ref x]]]]
 

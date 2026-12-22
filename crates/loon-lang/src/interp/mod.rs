@@ -89,6 +89,17 @@ enum Trampoline {
 }
 type TResult = Result<Trampoline, InterpError>;
 
+/// Floored modulo, Loon's `mod`: the result has the sign of the divisor
+/// (`floor_mod(-1, 360) == 359`). `b` must be nonzero.
+pub fn floor_mod(a: i64, b: i64) -> i64 {
+    let r = a.wrapping_rem(b);
+    if r != 0 && (r < 0) != (b < 0) {
+        r + b
+    } else {
+        r
+    }
+}
+
 pub fn err(msg: impl Into<String>) -> InterpError {
     InterpError {
         message: msg.into(),

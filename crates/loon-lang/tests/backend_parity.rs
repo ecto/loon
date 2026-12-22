@@ -441,15 +441,16 @@ fn backends_agree() {
     );
 }
 
-/// Integer division / modulo by zero must RAISE on BOTH backends — never
+/// Integer division (`quot`) / modulo by zero must RAISE on BOTH backends — never
 /// silently return `()`. The EIR VM used to return unit here (a silent-failure
 /// regression); it now raises a "division by zero" / "modulo by zero" runtime
-/// error, agreeing with the interpreter. Float division by zero is IEEE (inf),
-/// NOT an error, on both backends — verified here so the fix doesn't overreach.
+/// error, agreeing with the interpreter. `/` by zero is IEEE (inf), even for
+/// two Ints (`/` is true division), NOT an error, on both backends.
 #[test]
 fn int_divide_by_zero_raises_on_both_backends() {
     for (src, needle) in [
-        ("[fn main [] [println [/ 5 0]]]", "division by zero"),
+        ("[fn main [] [println [quot 5 0]]]", "division by zero"),
+        ("[fn main [] [println [mod 5 0]]]", "modulo by zero"),
         ("[fn main [] [println [% 5 0]]]", "modulo by zero"),
     ] {
         let eir = eir_output(src);
@@ -467,7 +468,7 @@ fn int_divide_by_zero_raises_on_both_backends() {
     }
 
     // Float division by zero stays IEEE (infinity), not an error, on both.
-    let finf = "[fn main [] [println [/ 1.0 0.0]]]";
+    let finf = "[fn main [] [println [/ 1 0]]]";
     assert!(eir_output(finf).is_ok(), "float /0.0 must not error on EIR");
     assert!(
         interp_output(finf).is_ok(),

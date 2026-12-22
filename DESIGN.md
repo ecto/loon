@@ -107,6 +107,27 @@ true      ; Bool
 :keyword  ; Keyword (interned symbol)
 ```
 
+### Arithmetic and Division
+
+`+ - *` take two numbers of the same type and return that type. Mixing Int and Float is a type error; convert explicitly with `[float n]` or `[int x]` (`int` truncates).
+
+`/` is **true division**: it always returns a Float, also for two Ints. Integer division is a separate, named operation:
+
+```loon
+[/ 7 2]        ; 3.5   — Float, even for Int operands
+[/ 6 3]        ; 2.0   — still a Float
+[/ 1 0]        ; inf   — IEEE, not an error
+[quot 7 2]     ; 3     — integer division, truncates toward zero
+[quot -7 2]    ; -3
+[rem -7 2]     ; -1    — remainder of quot, sign of the dividend (same as %)
+[mod -7 2]     ; 1     — floored modulo, sign of the divisor
+[mod -1 360]   ; 359   — wraps an angle or index into range
+```
+
+`quot`, `rem` / `%` and `mod` take Ints only, and a zero divisor is an error. `[= a [+ [* b [quot a b]] [rem a b]]]` holds for every nonzero `b`.
+
+Why: `[/ i n]` with Ints from `range` or `floor` used to truncate silently, which turned `[/ 1 4]` into 0. A fraction is almost always what that code means, and the case that wants truncation now says so. The name is `quot` rather than `div` because `quot` / `rem` is the established truncating pair (Clojure, Haskell, Scheme), while `div` means *floored* division in Haskell and Scheme. `mod` is the floored partner of `rem`.
+
 ### Algebraic Data Types
 
 Type *definitions* are the one place where types appear in source — because you're defining new types, not annotating existing values.

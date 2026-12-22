@@ -57,7 +57,7 @@ const BUGGY: &str = r#"[fn main []
   [let ms [IO.millis]]
   [println "processing batch \(ms)"]
   [let d [- ms ms]]
-  [println [/ 10 d]]]
+  [println [quot 10 d]]]
 "#;
 
 /// The fix: guard the zero divisor. Consumes the same recorded prefix
@@ -68,7 +68,7 @@ const FIXED: &str = r#"[fn main []
   [let d [- ms ms]]
   [if [= d 0]
     [println "guard: skipping degenerate batch"]
-    [println [/ 10 d]]]]
+    [println [quot 10 d]]]]
 "#;
 
 /// A differently-behaving "fix": performs a different effect op before the
@@ -159,7 +159,7 @@ fn fix_that_continues_past_the_recording_is_fixed() {
   [let ms [IO.millis]]
   [println "processing batch \(ms)"]
   [let d [- ms ms]]
-  [if [= d 0] [println "guard"] [println [/ 10 d]]]
+  [if [= d 0] [println "guard"] [println [quot 10 d]]]
   [println "next batch \([IO.millis])"]]
 "#,
     );

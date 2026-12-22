@@ -158,7 +158,18 @@ fn integer_edge_cases_do_not_panic() {
     let all = builtins();
     let get = |n: &str| all.iter().find(|(k, _)| k == n).unwrap().1.clone();
     let (min, neg1, max) = (Value::Int(i64::MIN), Value::Int(-1), Value::Int(i64::MAX));
-    assert_eq!(call(&get("/"), &[min.clone(), neg1.clone()]).unwrap(), min);
+    assert_eq!(
+        call(&get("quot"), &[min.clone(), neg1.clone()]).unwrap(),
+        min
+    );
+    assert_eq!(
+        call(&get("mod"), &[min.clone(), neg1.clone()]).unwrap(),
+        Value::Int(0)
+    );
+    assert_eq!(
+        call(&get("/"), &[min.clone(), neg1.clone()]).unwrap(),
+        Value::Float(-(i64::MIN as f64))
+    );
     assert_eq!(
         call(&get("%"), &[min.clone(), neg1.clone()]).unwrap(),
         Value::Int(0)

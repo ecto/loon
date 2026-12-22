@@ -369,7 +369,9 @@ fn pipe_thread_last() {
 
 #[test]
 fn division_and_modulo() {
-    assert_eq!(run("[/ 10 3]"), Value::Int(3));
+    assert_eq!(run("[/ 10 4]"), Value::Float(2.5));
+    assert_eq!(run("[quot 10 3]"), Value::Int(3));
+    assert_eq!(run("[mod -10 3]"), Value::Int(2));
     assert_eq!(run("[% 10 3]"), Value::Int(1));
 }
 
@@ -1411,6 +1413,8 @@ fn vm_boolean_logic() {
 #[test]
 fn vm_division_and_modulo() {
     assert_vm_matches("[/ 10 3]");
+    assert_vm_matches("[quot 10 3]");
+    assert_vm_matches("[mod -10 3]");
     assert_vm_matches("[% 10 3]");
 }
 

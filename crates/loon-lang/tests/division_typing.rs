@@ -1,6 +1,6 @@
-//! `/` is numeric-polymorphic in the checker, like `+ - *`: Int / Int → Int
-//! (truncating, unchanged), Float / Float → Float. Mixed operands stay a
-//! type error, as for the other arithmetic operators.
+//! `/` is numeric-polymorphic in the checker: `Num a => a → a → Float`.
+//! Int / Int and Float / Float both give a Float (true division; `quot`
+//! truncates). Mixed operands stay a type error, as for `+ - *`.
 //!
 //! `int` / `float` accept numbers as well as strings, matching the runtime,
 //! so `[/ [float i] [float n]]` is the explicit way to get a fractional
@@ -36,8 +36,11 @@ fn float_division_checks() {
 }
 
 #[test]
-fn int_division_still_truncates() {
-    assert_eq!(checks_and_runs("[/ 7 2]"), Value::Int(3));
+fn int_division_is_true_division() {
+    // `/` on two Ints is a Float (see division_semantics.rs); `quot`
+    // truncates.
+    assert_eq!(checks_and_runs("[/ 7 2]"), Value::Float(3.5));
+    assert_eq!(checks_and_runs("[quot 7 2]"), Value::Int(3));
 }
 
 #[test]
@@ -47,9 +50,10 @@ fn float_division_result_is_float() {
 }
 
 #[test]
-fn int_division_result_is_int() {
-    let errs = errors("[+ 0.5 [/ 1 4]]");
-    assert!(!errs.is_empty(), "Int / Int must not be usable as a Float");
+fn int_division_result_is_float() {
+    assert_eq!(checks_and_runs("[+ 0.5 [/ 1 4]]"), Value::Float(0.75));
+    let errs = errors("[+ 1 [/ 4 2]]");
+    assert!(!errs.is_empty(), "Int / Int is not an Int");
 }
 
 #[test]

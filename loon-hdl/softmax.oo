@@ -96,7 +96,7 @@
   [let e2 [gexp [- [nth x 2] m]]]
   [let e3 [gexp [- [nth x 3] m]]]
   [let s [+ [+ e0 e1] [+ e2 e3]]]
-  #[[/ [* e0 256] s] [/ [* e1 256] s] [/ [* e2 256] s] [/ [* e3 256] s]]]
+  #[[quot [* e0 256] s] [quot [* e1 256] s] [quot [* e2 256] s] [quot [* e3 256] s]]]
 
 [fn main []
   [println "=== loon-hdl: fixed-point softmax unit (attention datapath) ==="]

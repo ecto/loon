@@ -1245,11 +1245,13 @@ impl Compiler {
                 };
                 match &head.kind {
                     ExprKind::Symbol(op) => match op.as_str() {
-                        "+" | "-" | "*" | "/" => {
+                        "+" | "-" | "*" => {
                             items.len() >= 3
                                 && (self.expr_is_float(&items[1], floats)
                                     || self.expr_is_float(&items[2], floats))
                         }
+                        // True division: always a float.
+                        "/" => items.len() >= 3,
                         "do" => items.last().is_some_and(|e| self.expr_is_float(e, floats)),
                         "if" => items.len() >= 3 && self.expr_is_float(&items[2], floats),
                         "let" => items.last().is_some_and(|e| self.expr_is_float(e, floats)),
@@ -2404,12 +2406,33 @@ impl<'a> FnCtx<'a> {
                     return self.compile_num_binop(&items[1], &items[2], I64GeS, F64Ge, true);
                 }
                 "/" => {
-                    use WasmInstruction::*;
-                    return self.compile_num_binop(&items[1], &items[2], I64DivS, F64Div, false);
+                    // True division: always f64, also for two ints.
+                    self.compile_operand_f64(&items[1])?;
+                    self.compile_operand_f64(&items[2])?;
+                    self.instructions.push(WasmInstruction::F64Div);
+                    self.instructions.push(WasmInstruction::I64ReinterpretF64);
+                    return Ok(());
                 }
-                "%" | "mod" => {
+                "quot" | "%" | "rem" => {
                     self.compile_expr(&items[1])?;
                     self.compile_expr(&items[2])?;
+                    self.instructions.push(if s == "quot" {
+                        WasmInstruction::I64DivS
+                    } else {
+                        WasmInstruction::I64RemS
+                    });
+                    return Ok(());
+                }
+                "mod" => {
+                    // Floored: ((a rem b) + b) rem b.
+                    let b = self.alloc_local();
+                    self.compile_expr(&items[1])?;
+                    self.compile_expr(&items[2])?;
+                    self.instructions.push(WasmInstruction::LocalTee(b));
+                    self.instructions.push(WasmInstruction::I64RemS);
+                    self.instructions.push(WasmInstruction::LocalGet(b));
+                    self.instructions.push(WasmInstruction::I64Add);
+                    self.instructions.push(WasmInstruction::LocalGet(b));
                     self.instructions.push(WasmInstruction::I64RemS);
                     return Ok(());
                 }

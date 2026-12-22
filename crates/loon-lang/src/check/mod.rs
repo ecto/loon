@@ -880,8 +880,8 @@ impl Checker {
             );
         }
 
-        // /: ∀a. Num a => a → a → a. Int / Int truncates, Float / Float is
-        // true division; mixing them is an error, as for + - *.
+        // /: ∀a. Num a => a → a → Float. True division: two Ints give a
+        // Float too. Mixing Int and Float is an error, as for + - *.
         {
             let a = self.subst.fresh();
             let Type::Var(tv) = a else { unreachable!() };
@@ -896,22 +896,23 @@ impl Checker {
                     vars: vec![tv],
                     ty: Type::Fn(
                         vec![Type::Var(tv), Type::Var(tv)],
-                        Box::new(Type::Var(tv)),
+                        Box::new(Type::Float),
                         EffectRow::pure(),
                     ),
                 },
             );
         }
 
-        // %: Int → Int → Int (the runtime only defines it on Ints)
-        self.env.set_global(
-            "%".to_string(),
-            Scheme::mono(Type::Fn(
-                vec![Type::Int, Type::Int],
-                Box::new(Type::Int),
-                EffectRow::pure(),
-            )),
-        );
+        // quot (truncating division), % / rem (its remainder), mod
+        // (floored modulo): Int → Int → Int.
+        let int_bin = Scheme::mono(Type::Fn(
+            vec![Type::Int, Type::Int],
+            Box::new(Type::Int),
+            EffectRow::pure(),
+        ));
+        for op in ["quot", "%", "rem", "mod"] {
+            self.env.set_global(op.to_string(), int_bin.clone());
+        }
 
         // or, and: Bool → Bool → Bool
         let bool_bin = Scheme::mono(Type::Fn(
@@ -3684,7 +3685,7 @@ impl Checker {
                     return self.infer_dim_arithmetic(s, &lhs, &rhs, span);
                 }
                 // Dimensional polymorphism: Float * type_var → preserve type_var
-                if matches!(s.as_str(), "*" | "/") {
+                if s == "*" {
                     let lhs_is_scalar = matches!(&lhs, Type::Float | Type::Int);
                     let rhs_is_scalar = matches!(&rhs, Type::Float | Type::Int);
                     if lhs_is_scalar && matches!(&rhs, Type::Var(_)) {
@@ -3693,6 +3694,12 @@ impl Checker {
                     if rhs_is_scalar && matches!(&lhs, Type::Var(_)) {
                         return lhs;
                     }
+                }
+                // type_var / Float → type_var (a Dim stays a Dim, a Float a
+                // Float). Any other `/` falls through to `Num a => a → a →
+                // Float`, so `[/ x 2]` makes `x` an Int and the result Float.
+                if s == "/" && matches!(&lhs, Type::Var(_)) && matches!(&rhs, Type::Float) {
+                    return lhs;
                 }
             }
         }

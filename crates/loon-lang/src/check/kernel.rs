@@ -355,7 +355,7 @@ fn first_param(params: &Expr) -> Option<String> {
 fn is_operator(name: &str) -> bool {
     matches!(
         name,
-        "+" | "-" | "*" | "/" | "%" | "=" | "!=" | "<" | ">" | "<=" | ">="
+        "+" | "-" | "*" | "/" | "quot" | "%" | "rem" | "mod" | "=" | "!=" | "<" | ">" | "<=" | ">="
     )
 }
 

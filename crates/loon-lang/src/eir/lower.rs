@@ -1787,7 +1787,7 @@ impl<'a> Lower<'a> {
                         // - the rest are strictly BINARY and ignore extra
                         //   arguments: [pipe 5 [- 10 3]] is [- 10 3 5] = 7
                         //   (the piped value is arg 3 and is dropped).
-                        if !explicit_args.is_empty() {
+                        if !explicit_args.is_empty() && !self.func_map.contains_key(name.as_str()) {
                             let variadic = match name.as_str() {
                                 "+" => Some(BinOp::Add),
                                 "*" => Some(BinOp::Mul),
@@ -1806,7 +1806,9 @@ impl<'a> Lower<'a> {
                             if let Some(binop) = match name.as_str() {
                                 "-" => Some(BinOp::Sub),
                                 "/" => Some(BinOp::Div),
-                                "%" => Some(BinOp::Rem),
+                                "quot" => Some(BinOp::Quot),
+                                "%" | "rem" => Some(BinOp::Rem),
+                                "mod" => Some(BinOp::Mod),
                                 "=" => Some(BinOp::Eq),
                                 "!=" => Some(BinOp::Ne),
                                 "<" => Some(BinOp::Lt),
@@ -2306,7 +2308,9 @@ impl<'a> Lower<'a> {
 
             // Check for binary operators ("str" is handled as Built::Str
             // (variadic), not BinOp)
-            if arg_exprs.len() == 2 {
+            // A top-level fn of the same name (a program's own `mod`, say)
+            // wins, as in the interpreter where it replaces the builtin.
+            if arg_exprs.len() == 2 && !self.func_map.contains_key(name.as_str()) {
                 if let Some(binop) = binop_for(name.as_str()) {
                     let a = self.lower_expr(&arg_exprs[0]);
                     let b = self.lower_expr(&arg_exprs[1]);
@@ -2789,7 +2793,9 @@ fn binop_for(name: &str) -> Option<BinOp> {
         "-" => Some(BinOp::Sub),
         "*" => Some(BinOp::Mul),
         "/" => Some(BinOp::Div),
-        "%" => Some(BinOp::Rem),
+        "quot" => Some(BinOp::Quot),
+        "%" | "rem" => Some(BinOp::Rem),
+        "mod" => Some(BinOp::Mod),
         "=" => Some(BinOp::Eq),
         "!=" => Some(BinOp::Ne),
         "<" => Some(BinOp::Lt),
@@ -2805,7 +2811,22 @@ fn binop_for(name: &str) -> Option<BinOp> {
 pub(crate) fn is_operator(name: &str) -> bool {
     matches!(
         name,
-        "+" | "-" | "*" | "/" | "%" | "=" | "!=" | "<" | ">" | "<=" | ">=" | "and" | "or" | "not"
+        "+" | "-"
+            | "*"
+            | "/"
+            | "quot"
+            | "%"
+            | "rem"
+            | "mod"
+            | "="
+            | "!="
+            | "<"
+            | ">"
+            | "<="
+            | ">="
+            | "and"
+            | "or"
+            | "not"
     )
 }
 

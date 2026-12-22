@@ -80,7 +80,38 @@
             :font-weight "400"
             :margin-bottom "3.5rem"}}
         "Changelog"]
-      
+
+      ; ── Division means division ────────────────────────────────────────
+      [blog-article
+        "Division Means Division"
+        "Dec 22, 2026"
+
+        [p
+          "A CAD script computed points on an arc as [/ i n], with i from range and n an Int. Both were Ints, so every fraction truncated to 0 and the arc collapsed to a point. Nothing failed. The sketch was just wrong. This release makes / mean what that code meant. It is a breaking change."]
+
+        [blog-h3 "/ always returns a Float"]
+        [p
+          "/ is now true division for every pair of numbers. Integer division is a named operation, quot, so code that wants truncation says so. rem (the same as %) is quot's remainder, and the new mod is floored, which is the one you want for wrapping angles and indices."]
+        [blog-code
+          [str
+            "[/ 7 2]        ; 3.5  (was 3)\n"
+            "[/ 6 3]        ; 2.0  (still a Float)\n"
+            "[/ 1 0]        ; inf  (was a division-by-zero error)\n"
+            "[quot 7 2]     ; 3\n"
+            "[quot -7 2]    ; -3   truncates toward zero\n"
+            "[rem -7 2]     ; -1   sign of the dividend\n"
+            "[mod -1 360]   ; 359  sign of the divisor"]]
+        [p
+          "To migrate, replace [/ a b] with [quot a b] wherever both operands are Ints and you meant integer division. The checker helps: / now has type Num a => a -> a -> Float, so an Int quotient flowing into Int arithmetic is a type error. It is the same on every backend: the EIR VM, the interpreter, wasm, the native JIT and GPU kernels. Programs that define their own mod, rem or quot keep them."]
+
+        [blog-h3 "Landing alongside"]
+        [ul-el
+          {:style {:margin-left "1.5rem" :line-height "1.8"}}
+          [li-el
+            "[use a.b] also looks in parent directories, up to the project root (the nearest pkg.oo or .git), so a file in a subdirectory can import shared modules. A file next to the importer still wins."]
+          [li-el
+            "[/ 7.0 2.0] type-checks. It used to fail with cannot unify Int with Float. int and float accept numbers as well as strings, so [float n] converts an Int."]]]
+
       ; ── v0.9.0 — Placement is an effect ────────────────────────────────
       [blog-article
         "Placement Is an Effect"
