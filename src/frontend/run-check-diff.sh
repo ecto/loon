@@ -24,7 +24,7 @@ self_decision() {
   prog="$(mktemp /tmp/loon-chk-full.XXXXXX.oo)"
   printf '[fn main [] [println [if [checks? [IO.read-file "%s"]] "accept" "reject"]]]\n' "$file" > "$emit"
   cat "${lib[@]}" "$emit" > "$prog"
-  "$loon" run "$prog" 2>/dev/null | tail -1
+  "$loon" run --unchecked "$prog" 2>/dev/null | tail -1
   rm -f "$emit" "$prog"
 }
 

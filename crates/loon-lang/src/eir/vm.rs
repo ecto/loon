@@ -3220,7 +3220,13 @@ impl Vm {
                 if args.len() != 3 {
                     return Ok(args.first().copied().unwrap_or(Val::UNIT));
                 }
-                let (coll, init, func) = if matches!(self.get_obj(args[0]), Some(Obj::Vec(_))) {
+                // The function's position picks the form, so a vector `init`
+                // (`[fold #[0] f xs]`) is not mistaken for the collection.
+                let is_vec = |vm: &Self, v: Val| matches!(vm.get_obj(v), Some(Obj::Vec(_)));
+                let is_fn = |vm: &Self, v: Val| matches!(vm.get_obj(v), Some(Obj::Closure(..)));
+                let direct =
+                    is_vec(self, args[0]) && !(is_fn(self, args[1]) && is_vec(self, args[2]));
+                let (coll, init, func) = if direct {
                     (args[0], args[1], args[2])
                 } else {
                     (args[2], args[0], args[1])

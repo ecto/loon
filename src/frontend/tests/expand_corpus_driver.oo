@@ -1,16 +1,21 @@
 ; Stage-2 corpus driver: the expander must be a no-op (modulo layout) on
-; macro-free source. The corpus has no top-level macros, so for every file
+; macro-free source, so for every file without a top-level macro
 ;   write-program(expand-all(read-all src)) == canon(src).
-; Any :changed is a bug (the expander altered ordinary code).
+; Any :changed is a bug (the expander altered ordinary code). Files that
+; define a top-level macro (the macro conformance programs) are skipped.
 
 [fn estatus [src]
   [if [= [len src] 0]
     :empty
     [if [had-error [canon src]]
       :readerr
-      [if [streq [write-program [expand-all [read-all src]]] [canon src]]
-        :ok
-        :changed]]]]
+      [if [defines-macro src]
+        :macro
+        [if [streq [write-program [expand-all [read-all src]]] [canon src]]
+          :ok
+          :changed]]]]]
+
+[fn defines-macro [src] [>= [index-of [str "\n" src] "\n[macro "] 0]]
 
 [fn step [tally path]
   [let s [estatus [IO.read-file path]]]
@@ -18,7 +23,7 @@
     [if [= s :ok] :silent [println [str "  " s "  " path]]]
     #[[+ [nth tally 0] [if [= s :ok] 1 0]]
       [+ [nth tally 1] [if [= s :changed] 1 0]]
-      [+ [nth tally 2] [if [if [= s :empty] true [= s :readerr]] 1 0]]]]]
+      [+ [nth tally 2] [if [if [= s :empty] true [if [= s :readerr] true [= s :macro]]] 1 0]]]]]
 
 [fn main []
   [let files [corpus-files]]

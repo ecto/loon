@@ -4417,22 +4417,38 @@ impl Checker {
         })
     }
 
+    /// The type an effect operation's declared parameter or return type
+    /// names. Type names live in the *type* namespace: `[type Span [Span
+    /// i64 i64]]` makes `Span` both a type and a constructor, and the
+    /// declared `Span` means the type, not the constructor's `i64 → i64 →
+    /// Span`. A user type resolves through any of its constructors' result
+    /// type, so a generic type gets fresh arguments.
     fn resolve_type_name(&mut self, name: &str) -> Type {
         match name {
-            "Int" => Type::Int,
-            "Float" => Type::Float,
+            "Int" | "i64" => Type::Int,
+            "Float" | "f64" => Type::Float,
             "Bool" => Type::Bool,
             "String" | "Str" => Type::Str,
             "Keyword" => Type::Keyword,
             "Unit" => Type::Unit,
+            "Vec" | "Set" => Type::Con(name.to_string(), vec![self.subst.fresh()]),
+            "Map" => Type::Con(
+                name.to_string(),
+                vec![self.subst.fresh(), self.subst.fresh()],
+            ),
             _ if Self::dim_type_for_name(name).is_some() => Self::dim_type_for_name(name).unwrap(),
             _ => {
-                // Check if it's a known type constructor
-                if let Some(scheme) = self.env.get(name) {
-                    instantiate(&mut self.subst, &scheme)
-                } else {
-                    // Unknown type name — use fresh var
-                    self.subst.fresh()
+                let scheme = self
+                    .type_constructors
+                    .get(name)
+                    .and_then(|ctors| ctors.first())
+                    .and_then(|c| self.constructors.get(c))
+                    .cloned();
+                match scheme.map(|s| instantiate(&mut self.subst, &s)) {
+                    Some(Type::Fn(_, ret, _)) => *ret,
+                    Some(ty) => ty,
+                    // Unknown type name: a fresh var.
+                    None => self.subst.fresh(),
                 }
             }
         }
@@ -5117,6 +5133,7 @@ impl Checker {
             match &arg.kind {
                 ExprKind::List(items) if !items.is_empty() => {
                     if let ExprKind::Symbol(ctor_name) = &items[0].kind {
+                        let mut container_vars: Vec<TypeVar> = Vec::new();
                         let field_types: Vec<Type> = items[1..]
                             .iter()
                             .map(|f| {
@@ -5124,6 +5141,20 @@ impl Checker {
                                     if let Some((_, tv)) = type_params.iter().find(|(n, _)| n == s)
                                     {
                                         Type::Var(*tv)
+                                    } else if matches!(s.as_str(), "Vec" | "Set" | "Map") {
+                                        // A bare container (`[VVec Vec]`) holds any
+                                        // element type: quantify fresh args per field.
+                                        let k = if s == "Map" { 2 } else { 1 };
+                                        let args = (0..k)
+                                            .map(|_| {
+                                                let t = self.subst.fresh();
+                                                if let Type::Var(v) = t {
+                                                    container_vars.push(v);
+                                                }
+                                                t
+                                            })
+                                            .collect();
+                                        Type::Con(s.clone(), args)
                                     } else if self.is_known_type_name(s, &type_name) {
                                         self.name_to_type(s)
                                     } else if let Some(tv) = implicit_params.get(s) {
@@ -5154,6 +5185,7 @@ impl Checker {
                         );
                         let mut vars: Vec<TypeVar> = type_params.iter().map(|(_, v)| *v).collect();
                         vars.extend(implicit_params.values().copied());
+                        vars.extend(container_vars.iter().copied());
                         vars.push(effect_tail);
                         let scheme = Scheme {
                             bounds: vec![],

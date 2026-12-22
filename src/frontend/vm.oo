@@ -99,10 +99,11 @@
     [if [cmp? nm] [apply-cmp nm vals]
       [if [coll? nm] [apply-coll nm vals]
         [if [streq nm "not"] [VBool [not [truthy [nth vals 0]]]]
-          [if [streq nm "println"] [do [println [display [nth vals 0]]] [VUnit]]
-            [if [streq nm "print"] [do [print [display [nth vals 0]]] [VUnit]]
-              [if [streq nm "str"] [VStr [display-all vals]]
-                [VUnit]]]]]]]]]
+          [if [streq nm "float"] [VFloat [vfloat [nth vals 0]]]
+            [if [streq nm "println"] [do [println [display [nth vals 0]]] [VUnit]]
+              [if [streq nm "print"] [do [print [display [nth vals 0]]] [VUnit]]
+                [if [streq nm "str"] [VStr [display-all vals]]
+                  [VUnit]]]]]]]]]]
 
 ; Collection / string builtins, delegated to the host builtins on the unwrapped
 ; loon values so semantics match `loon run` exactly.
@@ -175,8 +176,10 @@
 ; Arithmetic, matching `loon run`: `/` is true division (always a VFloat; a
 ; zero divisor raises on the host, as it does in `loon run`). quot / rem / %
 ; / mod are Int-only. + - * on a Float operand give a Float.
-[fn vfloat [v] [match v [VFloat f] f [VInt i] [float i] _ 0.0]]
+[fn vfloat [v] [match v [VFloat f] f [VInt i] [float i] [VStr s] [float s] _ 0.0]]
 [fn is-vfloat [v] [match v [VFloat _] true _ false]]
+; (no `or`: the self-hosted lowering has no and/or, and vm.oo runs on itself)
+[fn either-float [x y] [if [is-vfloat x] true [is-vfloat y]]]
 [fn int-op? [nm] [eir-member nm #["quot" "rem" "%" "mod"]]]
 
 [fn apply-int-op [nm a b]
@@ -187,7 +190,7 @@
 [fn apply-arith [nm x y]
   [if [streq nm "/"] [VFloat [/ [vfloat x] [vfloat y]]]
     [if [int-op? nm] [VInt [apply-int-op nm [vint x] [vint y]]]
-      [if [or [is-vfloat x] [is-vfloat y]]
+      [if [either-float x y]
         [float-arith nm [vfloat x] [vfloat y]]
         [int-arith nm [vint x] [vint y]]]]]]
 
@@ -200,7 +203,7 @@
 [fn apply-cmp [nm vals]
   [let x [nth vals 0]]
   [let y [nth vals 1]]
-  [if [or [is-vfloat x] [is-vfloat y]]
+  [if [either-float x y]
     [cmp-num nm [vfloat x] [vfloat y] vals]
     [cmp-num nm [vint x] [vint y] vals]]]
 

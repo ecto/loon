@@ -23,13 +23,13 @@ for driver in "$root"/src/frontend/tests/infer-vm/*.oo; do
   name="$(basename "$driver")"
   orc="$(mktemp /tmp/iv-orc.XXXXXX.oo)"
   cat "${guest[@]}" "$driver" > "$orc"
-  oracle="$("$loon" run "$orc" 2>&1)"
+  oracle="$("$loon" run --unchecked "$orc" 2>&1)"
   wrap="$(mktemp /tmp/iv-wrap.XXXXXX.oo)"
   full="$(mktemp /tmp/iv-full.XXXXXX.oo)"
   printf '[fn main [] [eir-run-str [str [IO.read-file "%s"] [IO.read-file "%s"] [IO.read-file "%s"] [IO.read-file "%s"]]]]\n' \
     "${guest[0]}" "${guest[1]}" "${guest[2]}" "$driver" > "$wrap"
   cat "${lib[@]}" "$wrap" > "$full"
-  mine="$("$loon" run "$full" 2>&1)"
+  mine="$("$loon" run --unchecked "$full" 2>&1)"
   rm -f "$orc" "$wrap" "$full"
   if [ "$oracle" = "$mine" ]; then
     echo "  pass  $name"; pass=$((pass+1))

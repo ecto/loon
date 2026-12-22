@@ -221,3 +221,21 @@ fn sqrt_on_int_literal_typechecks() {
             .collect::<Vec<_>>()
     );
 }
+
+/// `fold` accepts `[fold coll init f]` and `[fold init f coll]`. A vector
+/// `init` used to be mistaken for the collection, so `[fold #[0] f xs]`
+/// folded over `#[0]` and returned the function (EIR VM) or failed
+/// (interpreter). The function's position decides the form.
+#[test]
+fn fold_with_vector_accumulator() {
+    assert_parity(
+        "fold-vec-init",
+        "[fn step [t x] [conj t x]] [fn main [] [println [fold #[0] step #[1 2]]]]",
+        "#[0 1 2]",
+    );
+    assert_parity(
+        "fold-vec-init-direct",
+        "[fn step [t x] [conj t x]] [fn main [] [println [fold #[1 2] #[0] step]]]",
+        "#[0 1 2]",
+    );
+}

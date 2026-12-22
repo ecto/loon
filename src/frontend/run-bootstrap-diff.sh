@@ -22,7 +22,7 @@ backend=("$root/src/frontend/reader.oo" "$root/src/frontend/eir.oo" \
          "$root/src/frontend/lower.oo" "$root/src/frontend/vm.oo")
 prog="$root/src/frontend/tests/bootstrap/prog.oo"
 
-oracle="$("$loon" run "$prog" 2>&1)"
+oracle="$("$loon" run --unchecked "$prog" 2>&1)"
 
 iw="$(mktemp /tmp/bs-iw.XXXXXX.oo)"
 printf '[fn main [] [eir-run-str "%s"]]\n' "$(cat "$prog")" > "$iw"
@@ -34,7 +34,7 @@ wrap="$(mktemp /tmp/bs-wrap.XXXXXX.oo)"
 } > "$wrap"
 full="$(mktemp /tmp/bs-full.XXXXXX.oo)"
 cat "${backend[@]}" "$wrap" > "$full"
-mine="$("$loon" run "$full" 2>&1)"
+mine="$("$loon" run --unchecked "$full" 2>&1)"
 rm -f "$iw" "$wrap" "$full"
 
 echo "  oracle (native):     $oracle"

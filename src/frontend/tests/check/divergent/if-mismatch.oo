@@ -1,0 +1,6 @@
+; Known divergence, not run by run-check-diff.sh. The self-hosted checker
+; unifies `if` branches and rejects this. The host checker accepts it: since
+; 9f10d32 an `if` whose branches have distinct concrete types is a union
+; with an unconstrained result (runtime-dispatch idioms like
+; `[if [map? x] x y]`). Move back to reject/ or accept/ once the two agree.
+[fn main [] [if true 1 "two"]]

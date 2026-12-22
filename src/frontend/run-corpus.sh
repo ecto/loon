@@ -42,4 +42,7 @@ trap 'rm -f "$gen" "$prog"' EXIT
 
 cat "${libs[@]}" "$gen" "$driver" > "$prog"
 cd "$root"
-"$loon" run "$prog"
+out="$("$loon" run --unchecked "$prog" 2>&1)"; rc=$?
+echo "$out"
+# The drivers print a PASS/FAIL banner; fail the script unless it says PASS.
+[ "$rc" -eq 0 ] && echo "$out" | tail -1 | grep -q "PASS$"

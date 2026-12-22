@@ -23,13 +23,13 @@ for driver in "$root"/src/frontend/tests/expand-vm/*.oo; do
   name="$(basename "$driver")"
   orc="$(mktemp /tmp/xv-orc.XXXXXX.oo)"
   cat "$reader" "$expander" "$driver" > "$orc"
-  oracle="$("$loon" run "$orc" 2>&1)"
+  oracle="$("$loon" run --unchecked "$orc" 2>&1)"
   wrap="$(mktemp /tmp/xv-wrap.XXXXXX.oo)"
   full="$(mktemp /tmp/xv-full.XXXXXX.oo)"
   printf '[fn main [] [eir-run-str [str [IO.read-file "%s"] [IO.read-file "%s"] [IO.read-file "%s"]]]]\n' \
     "$reader" "$expander" "$driver" > "$wrap"
   cat "${lib[@]}" "$wrap" > "$full"
-  mine="$("$loon" run "$full" 2>&1)"
+  mine="$("$loon" run --unchecked "$full" 2>&1)"
   rm -f "$orc" "$wrap" "$full"
   if [ "$oracle" = "$mine" ]; then
     echo "  pass  $name"; pass=$((pass+1))

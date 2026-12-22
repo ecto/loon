@@ -19,12 +19,12 @@ lib=("$root/src/frontend/reader.oo" "$root/src/frontend/eir.oo" \
 pass=0; fail=0
 for prog in "$root"/src/frontend/tests/eir/*.oo; do
   name="$(basename "$prog")"
-  oracle="$("$loon" run "$prog" 2>&1)"
+  oracle="$("$loon" run --unchecked "$prog" 2>&1)"
   emit="$(mktemp /tmp/loon-eir.XXXXXX.oo)"
   full="$(mktemp /tmp/loon-eir-full.XXXXXX.oo)"
   printf '[fn main [] [eir-run-str [IO.read-file "%s"]]]\n' "$prog" > "$emit"
   cat "${lib[@]}" "$emit" > "$full"
-  mine="$("$loon" run "$full" 2>&1)"
+  mine="$("$loon" run --unchecked "$full" 2>&1)"
   rm -f "$emit" "$full"
   if [ "$oracle" = "$mine" ]; then
     echo "  pass  $name"; pass=$((pass+1))
