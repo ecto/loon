@@ -18,10 +18,8 @@ impl Tree {
     fn new(tag: &str) -> Self {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "loon_use_anc_{tag}_{}_{n}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("loon_use_anc_{tag}_{}_{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Tree(dir)
@@ -56,7 +54,10 @@ fn subdirectory_scene_imports_from_parent() {
     t.write("pkg.oo", "")
         .write("parts.oo", "[pub fn width [] 42]");
     let scenes = t.dir("scenes");
-    assert_eq!(run_in(&scenes, "[use parts] [parts.width]"), Ok(Value::Int(42)));
+    assert_eq!(
+        run_in(&scenes, "[use parts] [parts.width]"),
+        Ok(Value::Int(42))
+    );
 }
 
 #[test]
@@ -65,7 +66,10 @@ fn dotted_path_resolves_from_an_ancestor() {
     t.write("pkg.oo", "")
         .write("lib/bolts.oo", "[pub fn m4 [] 4]");
     let deep = t.dir("study/v11");
-    assert_eq!(run_in(&deep, "[use lib.bolts] [lib.bolts.m4]"), Ok(Value::Int(4)));
+    assert_eq!(
+        run_in(&deep, "[use lib.bolts] [lib.bolts.m4]"),
+        Ok(Value::Int(4))
+    );
 }
 
 #[test]
@@ -74,7 +78,10 @@ fn git_dir_marks_the_root() {
     t.dir(".git");
     t.write("parts.oo", "[pub fn width [] 7]");
     let scenes = t.dir("a/b");
-    assert_eq!(run_in(&scenes, "[use parts] [parts.width]"), Ok(Value::Int(7)));
+    assert_eq!(
+        run_in(&scenes, "[use parts] [parts.width]"),
+        Ok(Value::Int(7))
+    );
 }
 
 #[test]
@@ -84,7 +91,10 @@ fn sibling_shadows_ancestor() {
         .write("parts.oo", "[pub fn width [] 1]")
         .write("scenes/parts.oo", "[pub fn width [] 2]");
     let scenes = t.dir("scenes");
-    assert_eq!(run_in(&scenes, "[use parts] [parts.width]"), Ok(Value::Int(2)));
+    assert_eq!(
+        run_in(&scenes, "[use parts] [parts.width]"),
+        Ok(Value::Int(2))
+    );
 }
 
 #[test]
@@ -107,7 +117,10 @@ fn nested_module_resolves_against_its_own_dir() {
         .write("bolts.oo", "[pub fn m [] 3]")
         .write("parts.oo", "[use bolts] [pub fn width [] [* 2 [bolts.m]]]");
     let scenes = t.dir("scenes");
-    assert_eq!(run_in(&scenes, "[use parts] [parts.width]"), Ok(Value::Int(6)));
+    assert_eq!(
+        run_in(&scenes, "[use parts] [parts.width]"),
+        Ok(Value::Int(6))
+    );
 }
 
 #[test]
