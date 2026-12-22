@@ -86,6 +86,9 @@
 ; rejects mixing (e.g. [+ 1 true] forces true : Int and fails).
 [fn num2 []
   [Scheme #[0] #[1] [TFn #[[TVar 0] [TVar 0]] [TRowVar 1] [TVar 0]]]]
+; `/` is true division: [a a -> Float] (Int or Float operands, never mixed).
+[fn div2 []
+  [Scheme #[0] #[1] [TFn #[[TVar 0] [TVar 0]] [TRowVar 1] [TFloat]]]]
 [fn cmp2 []
   [Scheme #[0] #[1] [TFn #[[TVar 0] [TVar 0]] [TRowVar 1] [TBool]]]]
 
@@ -94,7 +97,12 @@
   [let e [env-extend e "+" [num2]]]
   [let e [env-extend e "-" [num2]]]
   [let e [env-extend e "*" [num2]]]
-  [let e [env-extend e "/" [num2]]]
+  [let e [env-extend e "/" [div2]]]
+  ; quot / rem / % / mod : [Int Int -> Int]
+  [let e [env-extend e "quot" [mono #[[TInt] [TInt]] [TInt]]]]
+  [let e [env-extend e "rem" [mono #[[TInt] [TInt]] [TInt]]]]
+  [let e [env-extend e "%" [mono #[[TInt] [TInt]] [TInt]]]]
+  [let e [env-extend e "mod" [mono #[[TInt] [TInt]] [TInt]]]]
   [let e [env-extend e "<" [cmp2]]]
   [let e [env-extend e ">" [cmp2]]]
   [let e [env-extend e "<=" [cmp2]]]

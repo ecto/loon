@@ -14,7 +14,7 @@
 
 [type Val
   [VInt i64]
-  [VFloat String]      ; kept as lexeme (no float arithmetic in this slice)
+  [VFloat f64]         ; a real f64 (`/` always produces one)
   [VStr String]
   [VBool Bool]
   [VKw String]         ; keyword (:name, stored without colon)
@@ -35,7 +35,7 @@
 [fn display [v]
   [match v
     [VInt i]   [str i]
-    [VFloat s] s
+    [VFloat f] [str f]
     [VStr s]   s
     [VBool b]  [if b "true" "false"]
     [VKw n]    [str ":" n]
@@ -86,7 +86,7 @@
 
 ; ── Primitives ────────────────────────────────────────────────────────────────
 
-[fn arith? [nm] [eir-member nm #["+" "-" "*" "/"]]]
+[fn arith? [nm] [eir-member nm #["+" "-" "*" "/" "quot" "rem" "%" "mod"]]]
 [fn cmp?   [nm] [eir-member nm #["<" ">" "<=" ">=" "="]]]
 
 [fn coll? [nm]
@@ -95,7 +95,7 @@
       "get" "assoc" "keys" "contains?"]]]
 
 [fn apply-prim [nm vals]
-  [if [arith? nm] [apply-arith nm [vint [nth vals 0]] [vint [nth vals 1]]]
+  [if [arith? nm] [apply-arith nm [nth vals 0] [nth vals 1]]
     [if [cmp? nm] [apply-cmp nm vals]
       [if [coll? nm] [apply-coll nm vals]
         [if [streq nm "not"] [VBool [not [truthy [nth vals 0]]]]
@@ -172,15 +172,39 @@
   [loop [k 0 acc #[]]
     [if [>= k [len xs]] acc [recur [+ k 1] [conj acc [VStr [nth xs k]]]]]]]
 
-[fn apply-arith [nm a b]
-  [if [streq nm "+"] [VInt [+ a b]]
-    [if [streq nm "-"] [VInt [- a b]]
-      [if [streq nm "*"] [VInt [* a b]]
-        [VInt [quot a b]]]]]]
+; Arithmetic, matching `loon run`: `/` is true division (always a VFloat; a
+; zero divisor raises on the host, as it does in `loon run`). quot / rem / %
+; / mod are Int-only. + - * on a Float operand give a Float.
+[fn vfloat [v] [match v [VFloat f] f [VInt i] [float i] _ 0.0]]
+[fn is-vfloat [v] [match v [VFloat _] true _ false]]
+[fn int-op? [nm] [eir-member nm #["quot" "rem" "%" "mod"]]]
+
+[fn apply-int-op [nm a b]
+  [if [streq nm "quot"] [quot a b]
+    [if [streq nm "mod"] [mod a b]
+      [rem a b]]]]
+
+[fn apply-arith [nm x y]
+  [if [streq nm "/"] [VFloat [/ [vfloat x] [vfloat y]]]
+    [if [int-op? nm] [VInt [apply-int-op nm [vint x] [vint y]]]
+      [if [or [is-vfloat x] [is-vfloat y]]
+        [float-arith nm [vfloat x] [vfloat y]]
+        [int-arith nm [vint x] [vint y]]]]]]
+
+[fn float-arith [nm a b]
+  [VFloat [if [streq nm "+"] [+ a b] [if [streq nm "-"] [- a b] [* a b]]]]]
+
+[fn int-arith [nm a b]
+  [VInt [if [streq nm "+"] [+ a b] [if [streq nm "-"] [- a b] [* a b]]]]]
 
 [fn apply-cmp [nm vals]
-  [let a [vint [nth vals 0]]]
-  [let b [vint [nth vals 1]]]
+  [let x [nth vals 0]]
+  [let y [nth vals 1]]
+  [if [or [is-vfloat x] [is-vfloat y]]
+    [cmp-num nm [vfloat x] [vfloat y] vals]
+    [cmp-num nm [vint x] [vint y] vals]]]
+
+[fn cmp-num [nm a b vals]
   [if [streq nm "<"] [VBool [< a b]]
     [if [streq nm ">"] [VBool [> a b]]
       [if [streq nm "<="] [VBool [<= a b]]
@@ -190,6 +214,7 @@
 [fn val-eq [x y]
   [match x
     [VInt a]  [match y [VInt b] [= a b] _ false]
+    [VFloat a] [match y [VFloat b] [= a b] _ false]
     [VBool a] [match y [VBool b] [= a b] _ false]
     [VStr a]  [match y [VStr b] [streq a b] _ false]
     [VKw a]   [match y [VKw b] [streq a b] _ false]
@@ -242,7 +267,7 @@
 [fn exec-op [funcs regs handlers op]
   [match op
     [OInt d lex]   [ER [vset regs d [VInt [parse-int lex]]] handlers]
-    [OFloat d lex] [ER [vset regs d [VFloat lex]] handlers]
+    [OFloat d lex] [ER [vset regs d [VFloat [float lex]]] handlers]
     [OStr d v]     [ER [vset regs d [VStr v]] handlers]
     [OBool d b]    [ER [vset regs d [VBool b]] handlers]
     [OKw d n]      [ER [vset regs d [VKw n]] handlers]
