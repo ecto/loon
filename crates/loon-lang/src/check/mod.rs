@@ -880,15 +880,38 @@ impl Checker {
             );
         }
 
-        // / and %: Int → Int → Int
-        let int_bin = Scheme::mono(Type::Fn(
-            vec![Type::Int, Type::Int],
-            Box::new(Type::Int),
-            EffectRow::pure(),
-        ));
-        for op in ["/", "%"] {
-            self.env.set_global(op.to_string(), int_bin.clone());
+        // /: ∀a. Num a => a → a → a. Int / Int truncates, Float / Float is
+        // true division; mixing them is an error, as for + - *.
+        {
+            let a = self.subst.fresh();
+            let Type::Var(tv) = a else { unreachable!() };
+            let num = TraitBound {
+                trait_name: "Num".to_string(),
+            };
+            self.subst.add_constraint(tv, num.clone());
+            self.env.set_global(
+                "/".to_string(),
+                Scheme {
+                    bounds: vec![(tv, vec![num])],
+                    vars: vec![tv],
+                    ty: Type::Fn(
+                        vec![Type::Var(tv), Type::Var(tv)],
+                        Box::new(Type::Var(tv)),
+                        EffectRow::pure(),
+                    ),
+                },
+            );
         }
+
+        // %: Int → Int → Int (the runtime only defines it on Ints)
+        self.env.set_global(
+            "%".to_string(),
+            Scheme::mono(Type::Fn(
+                vec![Type::Int, Type::Int],
+                Box::new(Type::Int),
+                EffectRow::pure(),
+            )),
+        );
 
         // or, and: Bool → Bool → Bool
         let bool_bin = Scheme::mono(Type::Fn(
@@ -1580,25 +1603,24 @@ impl Checker {
             );
         }
 
-        // int: Str → Int
-        self.env.set_global(
-            "int".to_string(),
-            Scheme::mono(Type::Fn(
-                vec![Type::Str],
-                Box::new(Type::Int),
-                EffectRow::pure(),
-            )),
-        );
-
-        // float: Str → Float
-        self.env.set_global(
-            "float".to_string(),
-            Scheme::mono(Type::Fn(
-                vec![Type::Str],
-                Box::new(Type::Float),
-                EffectRow::pure(),
-            )),
-        );
+        // int / float: ∀a. IntoNum a => a → Int / Float. The runtime parses
+        // a String and converts between Int and Float (int truncates).
+        for (name, ret) in [("int", Type::Int), ("float", Type::Float)] {
+            let a = self.subst.fresh();
+            let Type::Var(tv) = a else { unreachable!() };
+            let into_num = TraitBound {
+                trait_name: "IntoNum".to_string(),
+            };
+            self.subst.add_constraint(tv, into_num.clone());
+            self.env.set_global(
+                name.to_string(),
+                Scheme {
+                    bounds: vec![(tv, vec![into_num])],
+                    vars: vec![tv],
+                    ty: Type::Fn(vec![Type::Var(tv)], Box::new(ret), EffectRow::pure()),
+                },
+            );
+        }
 
         // char-at: Str → Int → Str
         self.env.set_global(
@@ -2702,8 +2724,22 @@ impl Checker {
             },
         );
 
+        // What `int` / `float` accept: numbers and numeric strings.
+        self.traits.insert(
+            "IntoNum".to_string(),
+            TraitDecl {
+                name: "IntoNum".to_string(),
+                type_params: vec![],
+                methods: vec![],
+            },
+        );
+
         // Register primitive trait impls
         let empty = std::collections::HashMap::new();
+        for ty in ["Int", "Float", "String"] {
+            self.trait_impls
+                .insert(("IntoNum".to_string(), ty.to_string()), empty.clone());
+        }
         for ty in ["Int", "Float"] {
             self.trait_impls
                 .insert(("Add".to_string(), ty.to_string()), empty.clone());
