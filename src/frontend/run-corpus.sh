@@ -16,6 +16,7 @@ mode="${1:-read}"
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 loon="${2:-$root/target/debug/loon}"
+source "$here/gate-lib.sh"
 
 case "$mode" in
   read) libs=("$root/src/frontend/reader.oo")
@@ -42,7 +43,7 @@ trap 'rm -f "$gen" "$prog"' EXIT
 
 cat "${libs[@]}" "$gen" "$driver" > "$prog"
 cd "$root"
-out="$("$loon" run --unchecked "$prog" 2>&1)"; rc=$?
+out="$(loon_run "$prog")" && rc=0 || rc=$?   # `set -e`: keep going to print it
 echo "$out"
 # The drivers print a PASS/FAIL banner; fail the script unless it says PASS.
 [ "$rc" -eq 0 ] && echo "$out" | tail -1 | grep -q "PASS$"

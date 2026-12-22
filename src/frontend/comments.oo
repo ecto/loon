@@ -11,8 +11,9 @@
 ; matter for layout, so char vs byte offsets are immaterial to the output.
 ;
 ; `recur` only targets its enclosing `loop`, so loops cannot be split across
-; helper functions; multi-value results are returned as small vectors and
-; destructured with `nth` inside the loop body (keeping `recur` in place).
+; helper functions; multi-value results are returned as small carrier ADTs
+; (AI, Drain, SeqSt) and destructured with `match` in the loop body (keeping
+; `recur` in place).
 
 ; A captured comment: text (";" through end-of-line, no newline), start, end.
 [type Comment [Comment String i64 i64]]
@@ -83,9 +84,8 @@
 [fn fend [f] [match [form-span f] [Span _ e] e]]
 
 ; NC lookup (returns an empty NC when absent).
-[fn nc-or-empty [r] [if [= r :none] [empty-nc] r]]
 [fn nc-at [att k]
-  [match att [Att byn _ _ _] [nc-or-empty [get byn k :none]]]]
+  [match att [Att byn _ _ _] [get byn k [empty-nc]]]]
 
 [fn nc-leading  [nc] [match nc [NC l _ _] l]]
 [fn nc-trailing [nc] [match nc [NC _ t _] t]]
@@ -114,7 +114,9 @@
   [loop [j a n 0]
     [if [>= j b] n [recur [+ j 1] [if [cin [nth cv j] "\n"] [+ n 1] n]]]]]
 [fn no-nl [cv a b] [= [count-nl-range cv a b] 0]]
-[fn some? [k] [if [= k :none] false true]]
+; Span keys are non-negative, so -1 stands for "no key" (first child, top level).
+[fn no-key [] -1]
+[fn some? [k] [>= k 0]]
 
 ; A non-trailing drained comment: blank-detect, then attach as leading (or as
 ; program-leading at the very top of file). Pure; returns the new Att.
@@ -137,31 +139,35 @@
     att]]
 
 ; ── Attachment pass ──────────────────────────────────────────────────────────
-; Each loop returns a small vector; #[att idx] for sequences, #[att idx pe] for
-; the drain loop.
+[type AI    [AI Att i64]]              ; attachments, next comment index
+[type Drain [Drain Att i64 i64]]       ; ... and the end of the last drained comment
+; Sibling-walk state: child index, attachments, comment index, previous end,
+; previous child's key (or no-key).
+[type SeqSt [SeqSt i64 Att i64 i64 i64]]
 
 [fn build-attachments [forms comments cv]
-  [nth [attach-seq forms cv :none 0 [len cv] comments [Att {} {} #[] #[]] 0 true] 0]]
+  [match [attach-seq forms cv [no-key] 0 [len cv] comments [Att {} {} #[] #[]] 0 true]
+    [AI att _] att]]
 
-; Drain comments starting before `child`. Returns #[att idx prev-end].
+; Drain comments starting before `child`. Returns a Drain.
 [fn drain-before [cv comments att0 idx0 pe0 prev-key child is-prog]
   [loop [att att0 idx idx0 pe pe0]
     [if [>= idx [len comments]]
-      #[att idx pe]
+      [Drain att idx pe]
       [if [>= [comment-start [nth comments idx]] [fstart child]]
-        #[att idx pe]
+        [Drain att idx pe]
         [if [if [some? prev-key] [no-nl cv pe [comment-start [nth comments idx]]] false]
           [recur [att-add-trailing att prev-key [nth comments idx]] [+ idx 1] [comment-end [nth comments idx]]]
           [recur [add-nontrailing cv att [nth comments idx] prev-key child is-prog pe]
                  [+ idx 1] [comment-end [nth comments idx]]]]]]]]
 
-; Comments after the last child but before seq-end. Returns #[att idx].
+; Comments after the last child but before seq-end. Returns an AI.
 [fn attach-tail [cv ekey seq-end comments att0 idx0 pe0 prev-key]
   [loop [att att0 idx idx0 pe pe0]
     [if [>= idx [len comments]]
-      #[att idx]
+      [AI att idx]
       [if [>= [comment-start [nth comments idx]] seq-end]
-        #[att idx]
+        [AI att idx]
         [if [if [some? prev-key] [no-nl cv pe [comment-start [nth comments idx]]] false]
           [recur [att-add-trailing att prev-key [nth comments idx]] [+ idx 1] [comment-end [nth comments idx]]]
           [recur [if [some? ekey]
@@ -169,25 +175,29 @@
                    [att-add-progtrail att [nth comments idx]]]
                  [+ idx 1] [comment-end [nth comments idx]]]]]]]]
 
-; Attach comments to a sequence of sibling forms. Returns #[att idx].
-; Loop state is a vector #[k att idx prev-end prev-key]; `step-child` computes
-; the next state purely so `recur` can stay lexically inside the loop.
+; Attach comments to a sequence of sibling forms. Returns an AI.
+; `step-child` computes the next SeqSt purely so `recur` can stay lexically
+; inside the loop.
 [fn attach-seq [children cv ekey seq-start seq-end comments att0 idx0 is-prog]
-  [loop [st #[0 att0 idx0 seq-start :none]]
-    [if [>= [nth st 0] [len children]]
-      [attach-tail cv ekey seq-end comments [nth st 1] [nth st 2] [nth st 3] [nth st 4]]
-      [recur [step-child children cv comments st is-prog]]]]]
+  [loop [st [SeqSt 0 att0 idx0 seq-start [no-key]]]
+    [match st
+      [SeqSt k att idx pe prev-key]
+      [if [>= k [len children]]
+        [attach-tail cv ekey seq-end comments att idx pe prev-key]
+        [recur [step-child children cv comments st is-prog]]]]]]
 
-; st = #[k att idx prev-end prev-key] -> next st.
 [fn step-child [children cv comments st is-prog]
-  [let k [nth st 0]]
-  [let child [nth children k]]
-  [let dr [drain-before cv comments [nth st 1] [nth st 2] [nth st 3] [nth st 4] child is-prog]]
-  [let att2 [maybe-blank cv [nth dr 0] [nth dr 2] [fstart child] [fkey child] [nth st 4] is-prog]]
-  [let si [attach-into child cv comments att2 [nth dr 1]]]
-  #[[+ k 1] [nth si 0] [nth si 1] [fend child] [fkey child]]]
+  [match st
+    [SeqSt k att0 idx0 pe0 prev-key]
+    [match [drain-before cv comments att0 idx0 pe0 prev-key [nth children k] is-prog]
+      [Drain att idx pe]
+      [step-into [nth children k] cv comments k idx
+        [maybe-blank cv att pe [fstart [nth children k]] [fkey [nth children k]] prev-key is-prog]]]]]
+[fn step-into [child cv comments k idx att]
+  [match [attach-into child cv comments att idx]
+    [AI att2 idx2] [SeqSt [+ k 1] att2 idx2 [fend child] [fkey child]]]]
 
-; Recurse into a form's own child sequences. Returns #[att idx].
+; Recurse into a form's own child sequences. Returns an AI.
 [fn attach-into [expr cv comments att idx]
   [match expr
     [FList items _]  [attach-seq items cv [fkey expr] [fstart expr] [fend expr] comments att idx false]
@@ -199,4 +209,4 @@
     [FUnquote inner _] [attach-into inner cv comments att idx]
     [FSplice inner _]  [attach-into inner cv comments att idx]
     [FDot inner _ _]   [attach-into inner cv comments att idx]
-    _ #[att idx]]]
+    _ [AI att idx]]]

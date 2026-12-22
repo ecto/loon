@@ -236,7 +236,9 @@
 [fn own-let-bind [s namef valf is-mut]
   [match namef
     [FSym name _ _]
-    [os-add [own-expr s valf] name [value-copy? [os-octx s] valf] is-mut]
+    [do
+      [let is-copy [value-copy? [os-octx s] valf]]   ; read s before own-expr takes it
+      [os-add [own-expr s valf] name is-copy is-mut]]
     _ [own-expr s valf]]]
 
 ; Branches are analysed in sequence (a sound over-approximation for the
@@ -419,16 +421,18 @@
     _ :no]]
 
 ; Collect [type …] constructor→type entries and [derive Copy [type …]] names.
-[type Setup [Setup Vec Vec]]              ; ctor->type entries, copy-type names
+[type Setup [Setup Vec Vec]]                      ; ctor->type entries, copy-type names
+
+[type TypeDecl [TypeDecl Vec] [NoTypeDecl]]   ; ctor->type entries of one [type ...]
 
 [fn collect-setup [forms]
   [loop [k 0 ctors #[] copies #["Int" "Float" "Bool" "Keyword"]]
     [if [>= k [len forms]]
       [Setup ctors copies]
       [match [type-decl-form [nth forms k]]
-        [Setup c2 _]
+        [TypeDecl c2]
         [recur [+ k 1] [vappend ctors c2] copies]
-        :no
+        [NoTypeDecl]
         [match [derive-copy-name [nth forms k]]
           :none [recur [+ k 1] ctors copies]
           tn [recur [+ k 1]
@@ -438,18 +442,18 @@
 [fn vappend [a b]
   [loop [k 0 acc a] [if [>= k [len b]] acc [recur [+ k 1] [conj acc [nth b k]]]]]]
 
-; A bare [type Name …]: return its ctor→type entries (Setup carrier), else :no.
+; A bare [type Name …]: return its ctor→type entries, else [NoTypeDecl].
 [fn type-decl-form [f]
   [match f
     [FList items _]
-    [if [< [len items] 2] :no
+    [if [< [len items] 2] [NoTypeDecl]
       [match [nth items 0] [FSym h _ _]
         [if [streq h "type"]
           [match [nth items 1] [FSym tn _ _]
-            [Setup [ctor-entries [own-vec-rest items 2] tn] #[]] _ :no]
-          :no]
-        _ :no]]
-    _ :no]]
+            [TypeDecl [ctor-entries [own-vec-rest items 2] tn]] _ [NoTypeDecl]]
+          [NoTypeDecl]]
+        _ [NoTypeDecl]]]
+    _ [NoTypeDecl]]]
 
 [fn ctor-entries [ctorforms tname]
   [loop [k 0 acc #[]]

@@ -11,19 +11,20 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 loon="${1:-$root/target/debug/loon}"
+source "$here/gate-lib.sh"
 lib=("$root/src/frontend/reader.oo" "$root/src/frontend/expander.oo")
 
 pass=0; fail=0
 for prog in "$root"/src/frontend/tests/macros/*.oo; do
   name="$(basename "$prog")"
-  rust_out="$("$loon" run --unchecked "$prog" 2>&1)"; rust_rc=$?
+  rust_out="$(loon_run "$prog")"; rust_rc=$?
   # self-hosted: emit the expanded, macro-free program source
   emit="$(mktemp /tmp/loon-emit.XXXXXX.oo)"
   prog_out="$(mktemp /tmp/loon-expanded.XXXXXX.oo)"
   printf '[fn main [] [print [write-program [expand-all [read-all [IO.read-file "%s"]]]]]]\n' "$prog" > "$emit"
   cat "${lib[@]}" "$emit" > "${emit}.full"
-  "$loon" run --unchecked "${emit}.full" > "$prog_out" 2>/dev/null
-  mine_out="$("$loon" run --unchecked "$prog_out" 2>&1)"; mine_rc=$?
+  loon_run "${emit}.full" > "$prog_out" 2>/dev/null
+  mine_out="$(loon_run "$prog_out")"; mine_rc=$?
   if [ "$rust_out" = "$mine_out" ] && [ "$rust_rc" -eq "$mine_rc" ]; then
     echo "  pass  $name"; pass=$((pass+1))
   else

@@ -61,18 +61,27 @@
   [VB String i64]
   [LCtx i64 i64 i64 Vec]]
 
-[fn lenv-lookup [env name]
-  [loop [k [- [len env] 1]]
+; The environment: a stack of entries, most recent last. Copy because every
+; branch of an expression is lowered under the same one, and extending it
+; returns a new one.
+[derive Copy [type LEnv [LEnv Vec]]]
+[fn lenv-push [env e] [match env [LEnv es] [LEnv [conj es e]]]]
+[fn lenv-entries [env] [match env [LEnv es] es]]
+
+[fn lenv-lookup [env name] [entry-lookup [lenv-entries env] name]]
+[fn entry-lookup [es name]
+  [loop [k [- [len es] 1]]
     [if [< k 0] -1
-      [match [nth env k]
+      [match [nth es k]
         [VB n r] [if [streq n name] r [recur [- k 1]]]
         _ [recur [- k 1]]]]]]
 
-[fn find-loop-ctx [env]
-  [loop [k [- [len env] 1]]
+[fn find-loop-ctx [env] [entry-loop-ctx [lenv-entries env]]]
+[fn entry-loop-ctx [es]
+  [loop [k [- [len es] 1]]
     [if [< k 0] :none
-      [match [nth env k]
-        [LCtx a b c d] [nth env k]
+      [match [nth es k]
+        [LCtx a b c d] [nth es k]
         _ [recur [- k 1]]]]]]
 
 ; ── Function table (name -> index, in definition order) ──────────────────────
@@ -146,6 +155,7 @@
 
 ; An indirect call where the head is an arbitrary expression evaluating to a
 ; closure, e.g. [[mk 100] 7].
+[sig lower-callexpr : LEnv -> [Vec FE] -> LS -> [Vec Form] -> RP]
 [fn lower-callexpr [env fns ls items]
   [match [lower-expr env fns ls [nth items 0]]
     [RP fr ls1]
@@ -224,7 +234,7 @@
 
 [fn lower-lambda2 [env fns ls items cnames cregs]
   [let params [lambda-param-names items]]
-  [let cenv [closure-env cnames params]]
+  [let cenv [LEnv [closure-env cnames params]]]
   [match [lower-fn-body-env "$lam" cenv [+ [len cnames] [len params]]
             [eir-vec-rest items 2] fns [ls-lifted ls] [ls-base ls]]
     [FNR lamfunc lifted2]
@@ -236,11 +246,12 @@
     [RP d [ls-emit ls2 [OClosure d lamidx cregs]]]]]
 
 ; Capture every variable binding currently in scope (skipping loop contexts).
-[fn env-captures [env]
+[fn env-captures [env] [entry-captures [lenv-entries env]]]
+[fn entry-captures [es]
   [loop [k 0 names #[] regs #[]]
-    [if [>= k [len env]]
+    [if [>= k [len es]]
       [CAP names regs]
-      [match [nth env k]
+      [match [nth es k]
         [VB n r] [recur [+ k 1] [conj names n] [conj regs r]]
         _ [recur [+ k 1] names regs]]]]]
 
@@ -271,6 +282,7 @@
 ; in the environment so recur can find the innermost enclosing loop.
 [type LI [LI Vec Vec LS]]   ; loop-var names, their registers, threaded state
 
+[sig lower-loop : LEnv -> [Vec FE] -> LS -> [Vec Form] -> RP]
 [fn lower-loop [env fns ls items]
   [match [nth items 1] [FList binds _]
     [match [eval-loop-inits env fns ls binds]
@@ -295,7 +307,7 @@
         _ [LI names regs ls]]]]]
 
 [fn lower-loop-body [env fns ls items names varregs headerb dest joinb]
-  [match [lower-seq [bind-loop-vars [conj env [LCtx headerb dest joinb varregs]] names varregs]
+  [match [lower-seq [lenv-push [bind-loop-vars env names varregs] [LCtx headerb dest joinb varregs]]
             fns ls [eir-vec-rest items 2]]
     [RP rr ls1]
     [RP dest [ls-start [ls-finish [ls-emit ls1 [OMove dest rr]] [TBr joinb]] joinb]]]]
@@ -303,7 +315,7 @@
 [fn bind-loop-vars [env names varregs]
   [loop [k 0 env env]
     [if [>= k [len names]] env
-      [recur [+ k 1] [conj env [VB [nth names k] [nth varregs k]]]]]]]
+      [recur [+ k 1] [lenv-push env [VB [nth names k] [nth varregs k]]]]]]]
 
 [fn lower-recur [env fns ls args]
   [match [find-loop-ctx env]
@@ -342,6 +354,7 @@
 ; A call whose head is a symbol: a primitive, a call through a local binding
 ; that holds a closure (a function parameter or a let-bound lambda), or a direct
 ; call to a top-level function.
+[sig lower-call : LEnv -> [Vec FE] -> LS -> String -> [Vec Form] -> RP]
 [fn lower-call [env fns ls h args]
   [match [lower-args env fns ls args]
     [RPS regs ls1]
@@ -363,6 +376,7 @@
 ; if: evaluate the condition, branch to then/else blocks each writing the result
 ; register, then join. Registers are mutable in the VM frame, so a shared result
 ; register across the two arms needs no phi node.
+[sig lower-if : LEnv -> [Vec FE] -> LS -> [Vec Form] -> RP]
 [fn lower-if [env fns ls items]
   [match [lower-expr env fns ls [nth items 1]]
     [RP cr ls1]
@@ -374,6 +388,7 @@
         [ls-start [ls-finish ls5 [TBrIf cr thenb elseb]] thenb]
         items dest thenb elseb joinb]]]]]]]
 
+[sig lower-if2 : LEnv -> [Vec FE] -> LS -> [Vec Form] -> i64 -> i64 -> i64 -> i64 -> RP]
 [fn lower-if2 [env fns ls items dest thenb elseb joinb]
   [match [lower-expr env fns ls [nth items 2]]
     [RP tr ls6]
@@ -395,6 +410,7 @@
 ; result register and jump to a common join block.
 ; Subset: literal (int/str/bool) and variable/wildcard patterns. Constructor
 ; patterns need ADT values in the VM — a later increment.
+[sig lower-match : LEnv -> [Vec FE] -> LS -> [Vec Form] -> RP]
 [fn lower-match [env fns ls items]
   [match [lower-expr env fns ls [nth items 1]]
     [RP sreg ls1]
@@ -417,7 +433,7 @@
 ; field into a register and binds variable/wildcard subpatterns. (Subpatterns
 ; must be variables or `_`; nested literal/constructor subpatterns are a later
 ; increment.)
-[type BF [BF Vec LS]]
+[type BF [BF LEnv LS]]
 
 [fn pat-ctor? [pat]
   [match pat
@@ -443,6 +459,7 @@
       [ls-start [ls-finish ls2 [TBrIf cmp bodyb nextb]] bodyb]
       items i sreg dest joinb pitems nextb]]]]
 
+[sig lower-arm-ctor4 : LEnv -> [Vec FE] -> LS -> [Vec Form] -> i64 -> i64 -> i64 -> i64 -> [Vec Form] -> i64 -> RP]
 [fn lower-arm-ctor4 [env fns ls items i sreg dest joinb pitems nextb]
   [match [bind-fields env ls sreg pitems]
     [BF env2 ls1]
@@ -465,7 +482,7 @@
 
 [fn extend-field-env [env sub fr]
   [match sub
-    [FSym n _ _] [if [streq n "_"] env [if [upper-head? n] env [conj env [VB n fr]]]]
+    [FSym n _ _] [if [streq n "_"] env [if [upper-head? n] env [lenv-push env [VB n fr]]]]
     _ env]]
 
 ; A variable/wildcard arm: bind (unless "_") and lower the body; terminal.
@@ -476,7 +493,7 @@
 
 [fn bind-pat-var [env pat sreg]
   [match pat
-    [FSym n _ _] [if [streq n "_"] env [conj env [VB n sreg]]]
+    [FSym n _ _] [if [streq n "_"] env [lenv-push env [VB n sreg]]]
     _ env]]
 
 ; A literal arm: compare scrutinee to the literal; branch body vs next test.
@@ -494,6 +511,7 @@
       [ls-start [ls-finish ls2 [TBrIf cmp bodyb nextb]] bodyb]
       items i nextb sreg dest joinb]]]]
 
+[sig lower-arm-lit3 : LEnv -> [Vec FE] -> LS -> [Vec Form] -> i64 -> i64 -> i64 -> i64 -> i64 -> RP]
 [fn lower-arm-lit3 [env fns ls items i nextb sreg dest joinb]
   [match [lower-expr env fns ls [nth items [+ i 1]]]
     [RP rr ls1]
@@ -526,8 +544,8 @@
       [match [seq-let [nth forms k]]
         [SLET name valf]
         [match [lower-expr env fns ls valf]
-          [RP r ls2] [recur [+ k 1] [conj env [VB name r]] ls2 r]]
-        :no
+          [RP r ls2] [recur [+ k 1] [lenv-push env [VB name r]] ls2 r]]
+        [NOSLET]
         [match [lower-expr env fns ls [nth forms k]]
           [RP r ls2] [recur [+ k 1] env ls2 r]]]]]]
 
@@ -540,20 +558,20 @@
 [fn seq-let [f]
   [match f
     [FList items _]
-    [if [< [len items] 3] :no
+    [if [< [len items] 3] [NOSLET]
       [match [nth items 0] [FSym h _ _]
         [if [streq h "let"]
-          [match [nth items 1] [FSym n _ _] [SLET n [nth items 2]] _ :no]
-          :no]
-        _ :no]]
-    _ :no]]
+          [match [nth items 1] [FSym n _ _] [SLET n [nth items 2]] _ [NOSLET]]
+          [NOSLET]]
+        _ [NOSLET]]]
+    _ [NOSLET]]]
 
 ; ── Function & program lowering ──────────────────────────────────────────────
 
 [fn lower-fn [fns items lifted base]
   [match [nth items 1] [FSym name _ _]
     [match [nth items 2] [FList params _]
-      [lower-fn-body-env name [params-env params] [len params]
+      [lower-fn-body-env name [LEnv [params-env params]] [len params]
         [eir-vec-rest items [fn-body-start items]] fns lifted base]
       _ [FNR [Func name 0 0 #[]] lifted]]
     _ [FNR [Func "?" 0 0 #[]] lifted]]]

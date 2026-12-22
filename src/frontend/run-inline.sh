@@ -16,6 +16,7 @@ mode="${1:-types}"
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 loon="${2:-$root/target/debug/loon}"
+source "$here/gate-lib.sh"
 
 case "$mode" in
   read)   libs=("$root/src/frontend/reader.oo")
@@ -39,7 +40,7 @@ prog="$(mktemp /tmp/loon-inline.XXXXXX.oo)"
 trap 'rm -f "$prog"' EXIT
 cat "${libs[@]}" "$driver" > "$prog"
 
-out="$("$loon" run --unchecked "$prog")"
+out="$(loon_run "$prog")" || { echo "$out"; echo "INLINE GATE ($mode): FAIL"; exit 1; }
 echo "$out"
 if echo "$out" | grep -q "FAIL"; then
   echo "INLINE GATE ($mode): FAIL"; exit 1

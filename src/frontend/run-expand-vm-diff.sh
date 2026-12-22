@@ -14,6 +14,7 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 loon="${1:-$root/target/debug/loon}"
+source "$here/gate-lib.sh"
 reader="$root/src/frontend/reader.oo"
 expander="$root/src/frontend/expander.oo"
 lib=("$reader" "$root/src/frontend/eir.oo" "$root/src/frontend/lower.oo" "$root/src/frontend/vm.oo")
@@ -23,13 +24,13 @@ for driver in "$root"/src/frontend/tests/expand-vm/*.oo; do
   name="$(basename "$driver")"
   orc="$(mktemp /tmp/xv-orc.XXXXXX.oo)"
   cat "$reader" "$expander" "$driver" > "$orc"
-  oracle="$("$loon" run --unchecked "$orc" 2>&1)"
+  oracle="$(loon_run "$orc")"
   wrap="$(mktemp /tmp/xv-wrap.XXXXXX.oo)"
   full="$(mktemp /tmp/xv-full.XXXXXX.oo)"
   printf '[fn main [] [eir-run-str [str [IO.read-file "%s"] [IO.read-file "%s"] [IO.read-file "%s"]]]]\n' \
     "$reader" "$expander" "$driver" > "$wrap"
   cat "${lib[@]}" "$wrap" > "$full"
-  mine="$("$loon" run --unchecked "$full" 2>&1)"
+  mine="$(loon_run "$full")"
   rm -f "$orc" "$wrap" "$full"
   if [ "$oracle" = "$mine" ]; then
     echo "  pass  $name"; pass=$((pass+1))

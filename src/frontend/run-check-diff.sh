@@ -14,6 +14,7 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 loon="${1:-$root/target/debug/loon}"
+source "$here/gate-lib.sh"
 lib=("$root/src/frontend/reader.oo" "$root/src/frontend/types.oo" "$root/src/frontend/infer.oo")
 
 # Self-hosted decision for one file: "accept" or "reject".
@@ -24,7 +25,7 @@ self_decision() {
   prog="$(mktemp /tmp/loon-chk-full.XXXXXX.oo)"
   printf '[fn main [] [println [if [checks? [IO.read-file "%s"]] "accept" "reject"]]]\n' "$file" > "$emit"
   cat "${lib[@]}" "$emit" > "$prog"
-  "$loon" run --unchecked "$prog" 2>/dev/null | tail -1
+  loon_run "$prog" | tail -1
   rm -f "$emit" "$prog"
 }
 
