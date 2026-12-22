@@ -18,11 +18,12 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 loon="${1:-$root/target/debug/loon}"
+source "$here/gate-lib.sh"
 backend=("$root/src/frontend/reader.oo" "$root/src/frontend/eir.oo" \
          "$root/src/frontend/lower.oo" "$root/src/frontend/vm.oo")
 prog="$root/src/frontend/tests/bootstrap/prog.oo"
 
-oracle="$("$loon" run --unchecked "$prog" 2>&1)"
+oracle="$(loon_run "$prog")"
 
 iw="$(mktemp /tmp/bs-iw.XXXXXX.oo)"
 printf '[fn main [] [eir-run-str "%s"]]\n' "$(cat "$prog")" > "$iw"
@@ -34,7 +35,7 @@ wrap="$(mktemp /tmp/bs-wrap.XXXXXX.oo)"
 } > "$wrap"
 full="$(mktemp /tmp/bs-full.XXXXXX.oo)"
 cat "${backend[@]}" "$wrap" > "$full"
-mine="$("$loon" run --unchecked "$full" 2>&1)"
+mine="$(loon_run "$full")"
 rm -f "$iw" "$wrap" "$full"
 
 echo "  oracle (native):     $oracle"

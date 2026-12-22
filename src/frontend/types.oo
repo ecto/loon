@@ -25,7 +25,9 @@
 
 ; ── Type representation ─────────────────────────────────────────────────────
 
-[type Type
+; Copy: a type term is immutable and shared between the substitution, the
+; environment and the terms built from it.
+[derive Copy [type Type
   [TInt]                          ; i64 / int literals
   [TFloat]                        ; f64
   [TBool]
@@ -39,7 +41,7 @@
   [TRecord Type]                  ; record wrapping a row
   [TRowEmpty]                     ; closed empty row {}
   [TRowExtend String Type Type]   ; { label: field | rest }
-  [TRowVar i64]]                  ; open row tail variable
+  [TRowVar i64]]]                  ; open row tail variable
 
 ; A type scheme: quantified type-var ids, quantified row-var ids, and a body.
 [type Scheme [Scheme Vec Vec Type]]
@@ -52,7 +54,8 @@
 
 ; A typing environment: name -> Scheme, scanned linearly.
 [type EBind [EBind String Scheme]]
-[type TEnv  [TEnv Vec]]
+; Copy: extending returns a new one, so every branch can keep the original.
+[derive Copy [type TEnv [TEnv Vec]]]
 
 ; ── Threaded results ────────────────────────────────────────────────────────
 ; `Fr` bundles a freshly-produced Type with the advanced Subst.
@@ -78,16 +81,19 @@
 [fn fresh-row [s]
   [match s [Subst n binds] [Fr [TRowVar n] [Subst [+ n 1] binds]]]]
 
-; Look up a binding for (kind, id). Returns :none or the bound Type.
+; The result of a type lookup: absent, or the bound Type.
+[type MaybeTy [NoTy] [GotTy Type]]
+
+; Look up a binding for (kind, id).
 [fn subst-get [s kind id]
   [match s [Subst _ binds]
     [loop [k 0]
       [if [>= k [len binds]]
-        :none
+        [NoTy]
         [match [nth binds k]
           [SEnt ekind eid ety]
           [if [if [= eid id] [keq ekind kind] false]
-            ety
+            [GotTy ety]
             [recur [+ k 1]]]]]]]]
 
 ; Keyword equality (the VM's `=` works on keywords).
@@ -103,9 +109,9 @@
 [fn resolve [s t]
   [match t
     [TVar id]
-    [match [subst-get s :var id] :none t ty [resolve s ty]]
+    [match [subst-get s :var id] [NoTy] t [GotTy ty] [resolve s ty]]
     [TRowVar id]
-    [match [subst-get s :row id] :none t ty [resolve s ty]]
+    [match [subst-get s :row id] [NoTy] t [GotTy ty] [resolve s ty]]
     _ t]]
 
 ; ── Occurs check ────────────────────────────────────────────────────────────
@@ -364,15 +370,15 @@
 [fn ren-get [ren kind id]
   [loop [k 0]
     [if [>= k [len ren]]
-      :none
+      [NoTy]
       [match [nth ren k]
         [Ren rk ri rt]
-        [if [if [= ri id] [keq rk kind] false] rt [recur [+ k 1]]]]]]]
+        [if [if [= ri id] [keq rk kind] false] [GotTy rt] [recur [+ k 1]]]]]]]
 
 [fn apply-ren [ren t]
   [match t
-    [TVar id] [match [ren-get ren :var id] :none t nt nt]
-    [TRowVar id] [match [ren-get ren :row id] :none t nt nt]
+    [TVar id] [match [ren-get ren :var id] [NoTy] t [GotTy nt] nt]
+    [TRowVar id] [match [ren-get ren :row id] [NoTy] t [GotTy nt] nt]
     [TFn ps eff r] [TFn [apply-ren-vec ren ps] [apply-ren ren eff] [apply-ren ren r]]
     [TCon n args] [TCon n [apply-ren-vec ren args]]
     [TTuple xs] [TTuple [apply-ren-vec ren xs]]

@@ -17,8 +17,9 @@
     :empty
     [check-canon [canon src]]]]
 
+; Effect operations consume their arguments, so IO gets its own copy of `path`.
 [fn check-file [path]
-  [classify [IO.read-file path]]]
+  [classify [IO.read-file [str path]]]]
 
 ; Fold step: update the 4-slot tally #[ok error unstable empty] and report
 ; any non-ok file.

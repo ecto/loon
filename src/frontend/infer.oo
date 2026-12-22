@@ -224,6 +224,7 @@
 ; ambient is what propagates effects: a callee that performs E forces E into the
 ; caller's ambient (effect-polymorphic callees have an open tail, so this adds E
 ; rather than closing the row).
+[sig infer-app-general : TEnv -> Ctx -> [Vec Form] -> IT]
 [fn infer-app-general [env c items]
   [match [infer env c [nth items 0]]
     [IT ft c1]
@@ -262,6 +263,7 @@
     [PR env2 c1]
     [infer-clause2 env2 c1 params body declared [ctx-ambient c1]]]]
 
+[sig infer-clause2 : TEnv -> Ctx -> [Vec Form] -> [Vec Form] -> a -> Type -> IT]
 [fn infer-clause2 [env2 c1 params body declared outer]
   [match [clause-ambient c1 declared]
     [IT amb c1b]
@@ -312,43 +314,54 @@
           [recur [+ k 1]
             [env-extend env name [generalize [ctx-subst c2] env vt]]
             c2 [TUnit]]]
-        :no
+        [NOLET]
         [match [infer env c [nth forms k]]
           [IT t c2] [recur [+ k 1] env c2 t]]]]]]
 
-; Recognize `[let name val]`; otherwise :no.
+; Recognize `[let name val]`; otherwise [NOLET].
 [type LET [LET String Form] [NOLET]]
 [fn as-let [f]
   [match f
     [FList items _]
     [if [< [len items] 3]
-      :no
+      [NOLET]
       [match [nth items 0]
         [FSym h _ _]
         [if [streq h "let"]
-          [match [nth items 1] [FSym n _ _] [LET n [nth items 2]] _ :no]
-          :no]
-        _ :no]]
-    _ :no]]
+          [match [nth items 1] [FSym n _ _] [LET n [nth items 2]] _ [NOLET]]
+          [NOLET]]
+        _ [NOLET]]]
+    _ [NOLET]]]
 
-; if: condition is Bool; the two branches share the result type.
+; if, as in the host checker (check/mod.rs, infer_if): the condition may have
+; any type, since truthiness is a runtime property, and branches of different
+; types make a union whose result is unconstrained (`[if [map? x] x y]`).
+[sig infer-if : TEnv -> Ctx -> [Vec Form] -> IT]
 [fn infer-if [env c items]
   [match [infer env c [nth items 1]]
-    [IT ct c1]
-    [match [unify! c1 ct [TBool]]
-      c2
-      [match [infer env c2 [nth items 2]]
-        [IT tt c3]
-        [if [>= [len items] 4]
-          [match [infer env c3 [nth items 3]]
-            [IT et c4] [IT tt [unify! c4 tt et]]]
-          [IT [TUnit] [unify! c3 tt [TUnit]]]]]]]]
+    [IT _ c1]
+    [match [infer env c1 [nth items 2]]
+      [IT tt c2]
+      [if [>= [len items] 4]
+        [match [infer env c2 [nth items 3]]
+          [IT et c3] [join-branches c3 tt et]]
+        [IT tt c2]]]]]
+
+[fn join-branches [c tt et]
+  [if [if [is-tvar? [resolve [ctx-subst c] tt]] [is-tvar? [resolve [ctx-subst c] et]] false]
+    [ctx-fresh c]                    ; two unknowns: do not equate them
+    [match [unify [ctx-subst c] tt et]
+      [UOk s] [IT tt [ctx-with-subst c s]]
+      [UErr _ _] [ctx-fresh c]]]]
+
+[fn is-tvar? [t] [match t [TVar _] true _ false]]
 
 [fn infer-do [env c forms] [infer-seq env c forms]]
 
 ; ── Pattern matching ────────────────────────────────────────────────────────
 ; match: [match scrut p1 r1 p2 r2 ...]. Every pattern is typed against the
 ; scrutinee type; every result is unified to one branch type.
+[sig infer-match : TEnv -> Ctx -> [Vec Form] -> IT]
 [fn infer-match [env c items]
   [match [infer env c [nth items 1]]
     [IT st c1]
@@ -356,6 +369,7 @@
       [IT bt c2]
       [infer-arms env c2 items 2 st bt]]]]
 
+[sig infer-arms : TEnv -> Ctx -> [Vec Form] -> i64 -> Type -> Type -> IT]
 [fn infer-arms [env c items i st bt]
   [if [>= i [len items]]
     [IT bt c]
@@ -424,6 +438,7 @@
 [fn infer-handle [env c items]
   [infer-handle2 env c items [ctx-ambient c]]]
 
+[sig infer-handle2 : TEnv -> Ctx -> [Vec Form] -> Type -> IT]
 [fn infer-handle2 [env c items outer]
   [match [infer env
            [ctx-with-ambient c [add-effects [handled-names items] outer]]
@@ -431,6 +446,7 @@
     [IT bt c1]
     [handle-arms env [ctx-with-ambient c1 outer] items 2 bt]]]
 
+[sig handle-arms : TEnv -> Ctx -> [Vec Form] -> i64 -> Type -> IT]
 [fn handle-arms [env c items i bt]
   [if [>= i [len items]]
     [IT bt c]
@@ -491,6 +507,7 @@
 ; not modelled yet (3b deferral): field type symbols resolve to base types or
 ; opaque TCons.
 
+[type TD [TD String Vec] [NOTD]]
 [fn collect-type-decls [forms]
   [loop [k 0 env [prelude] names #[]]
     [if [>= k [len forms]]
@@ -500,25 +517,25 @@
         [match [register-ctors env names tname ctors]
           [PR env2 _]
           [recur [+ k 1] env2 [names-append names ctors]]]
-        :no
+        [NOTD]
         [match [effect-decl? [nth forms k]]
           [TD ename ops]
           [recur [+ k 1] [register-effect env ename ops] names]
-          :no [recur [+ k 1] env names]]]]]]
+          [NOTD] [recur [+ k 1] env names]]]]]]
 
 ; [effect Name [op [argtype…] Result] …] — reuse TD to carry (name, op-forms).
 [fn effect-decl? [f]
   [match f
     [FList items _]
     [if [< [len items] 2]
-      :no
+      [NOTD]
       [match [nth items 0]
         [FSym h _ _]
         [if [streq h "effect"]
-          [match [nth items 1] [FSym en _ _] [TD en [vec-rest items 2]] _ :no]
-          :no]
-        _ :no]]
-    _ :no]]
+          [match [nth items 1] [FSym en _ _] [TD en [vec-rest items 2]] _ [NOTD]]
+          [NOTD]]
+        _ [NOTD]]]
+    _ [NOTD]]]
 
 ; Register each operation of an effect as "Name.op". Performing the op requires
 ; the effect, so its type is [Fn [argtypes] ! {Name | μ} -> Result] with μ a
@@ -553,19 +570,18 @@
 [fn op-result [its]
   [if [>= [len its] 3] [parse-type-form [nth its 2]] [TUnit]]]
 
-[type TD [TD String Vec] [NOTD]]
 [fn type-decl? [f]
   [match f
     [FList items _]
     [if [< [len items] 2]
-      :no
+      [NOTD]
       [match [nth items 0]
         [FSym h _ _]
         [if [streq h "type"]
-          [match [nth items 1] [FSym tn _ _] [TD tn [vec-rest items 2]] _ :no]
-          :no]
-        _ :no]]
-    _ :no]]
+          [match [nth items 1] [FSym tn _ _] [TD tn [vec-rest items 2]] _ [NOTD]]
+          [NOTD]]
+        _ [NOTD]]]
+    _ [NOTD]]]
 
 ; Names of all constructors declared by a [type] (for the ctor-name set).
 [fn names-append [acc ctors]
@@ -627,20 +643,19 @@
 ; 1) register constructors; 2) pre-bind every fn name to a fresh var (mutual
 ; recursion); 3) infer each fn body and unify with its name's var.
 
+[type FNDEF [FNDEF String Vec] [NOFN]]
 [fn fn-def? [f]
   [match f
     [FList items _]
     [if [< [len items] 3]
-      :no
+      [NOFN]
       [match [nth items 0]
         [FSym h _ _]
         [if [streq h "fn"]
-          [match [nth items 1] [FSym n _ _] [FNDEF n items] _ :no]
-          :no]
-        _ :no]]
-    _ :no]]
-
-[type FNDEF [FNDEF String Vec] [NOFN]]
+          [match [nth items 1] [FSym n _ _] [FNDEF n items] _ [NOFN]]
+          [NOFN]]
+        _ [NOFN]]]
+    _ [NOFN]]]
 
 [fn infer-program [forms]
   [match [collect-type-decls forms]
@@ -654,7 +669,7 @@
     [if [>= k [len forms]]
       [PR env c]
       [match [fn-def? [nth forms k]]
-        :no [recur [+ k 1] env c]
+        [NOFN] [recur [+ k 1] env c]
         [FNDEF name _]
         [match [ctx-fresh c]
           [IT fv c2] [recur [+ k 1] [env-bind env name fv] c2]]]]]]
@@ -664,13 +679,14 @@
     [if [>= k [len forms]]
       c
       [match [fn-def? [nth forms k]]
-        :no [recur [+ k 1] c]
+        [NOFN] [recur [+ k 1] c]
         [FNDEF name items]
         [recur [+ k 1] [infer-named-fn env c name items]]]]]]
 
 ; A named single-arity fn: [fn name [params] (#{eff})? body...]. An #{eff} set
 ; makes the body's ambient a closed effect row, so performing an undeclared
 ; effect is a type error.
+[sig infer-named-fn : TEnv -> Ctx -> String -> [Vec Form] -> Ctx]
 [fn infer-named-fn [env c name items]
   [match [nth items 2]
     [FList params _]

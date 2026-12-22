@@ -13,18 +13,19 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 loon="${1:-$root/target/debug/loon}"
+source "$here/gate-lib.sh"
 lib=("$root/src/frontend/reader.oo" "$root/src/frontend/eir.oo" \
      "$root/src/frontend/lower.oo" "$root/src/frontend/vm.oo")
 
 pass=0; fail=0
 for prog in "$root"/src/frontend/tests/eir/*.oo; do
   name="$(basename "$prog")"
-  oracle="$("$loon" run --unchecked "$prog" 2>&1)"
+  oracle="$(loon_run "$prog")"
   emit="$(mktemp /tmp/loon-eir.XXXXXX.oo)"
   full="$(mktemp /tmp/loon-eir-full.XXXXXX.oo)"
   printf '[fn main [] [eir-run-str [IO.read-file "%s"]]]\n' "$prog" > "$emit"
   cat "${lib[@]}" "$emit" > "$full"
-  mine="$("$loon" run --unchecked "$full" 2>&1)"
+  mine="$(loon_run "$full")"
   rm -f "$emit" "$full"
   if [ "$oracle" = "$mine" ]; then
     echo "  pass  $name"; pass=$((pass+1))

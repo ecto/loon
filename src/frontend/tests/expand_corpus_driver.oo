@@ -17,8 +17,9 @@
 
 [fn defines-macro [src] [>= [index-of [str "\n" src] "\n[macro "] 0]]
 
+; Effect operations consume their arguments, so IO gets its own copy of `path`.
 [fn step [tally path]
-  [let s [estatus [IO.read-file path]]]
+  [let s [estatus [IO.read-file [str path]]]]
   [do
     [if [= s :ok] :silent [println [str "  " s "  " path]]]
     #[[+ [nth tally 0] [if [= s :ok] 1 0]]

@@ -90,7 +90,7 @@
      [fn main [] [area [Circle 5.0]]]"]
 
   ; ── whole programs: reject ──
-  [rejects "if branch mismatch"
+  [accepts "if branches may differ (a union)"
     "[fn main [] [if true 1 \"two\"]]"]
   [rejects "call type mismatch"
     "[fn main [] [+ 1 true]]"]

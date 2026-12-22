@@ -239,7 +239,12 @@
 ; handlers are visible to perform sites in the body and in any function it
 ; calls. exec-ops returns both the register file and the (possibly updated)
 ; handler stack via ER, since OHandlePush/OHandlePop mutate it.
-[type ER [ER Vec Vec]]    ; registers, handler stack
+; Copy: calls run under the caller's stack, and pushing returns a new one.
+[derive Copy [type HStk [HStk Vec]]]
+[type ER [ER Vec HStk]]   ; registers, handler stack
+
+[fn hstk-push [h frame] [match h [HStk fs] [HStk [conj fs frame]]]]
+[fn hstk-pop [h] [match h [HStk fs] [HStk [slice fs 0 [- [len fs] 1]]]]]
 
 [fn exec-func [funcs func args handlers]
   [match func [Func _ _ nr blocks]
@@ -285,8 +290,8 @@
     [OPrim d nm args] [ER [vset regs d [apply-prim nm [gather regs args]]] handlers]
     [OCall d fi args] [ER [vset regs d [exec-func funcs [nth funcs fi] [gather regs args] handlers]] handlers]
     [OPerform d nm args] [ER [vset regs d [perform funcs handlers nm [gather regs args]]] handlers]
-    [OHandlePush frame] [ER regs [conj handlers frame]]
-    [OHandlePop] [ER regs [slice handlers 0 [- [len handlers] 1]]]
+    [OHandlePush frame] [ER regs [hstk-push handlers frame]]
+    [OHandlePop] [ER regs [hstk-pop handlers]]
     [OClosure d fi caps] [ER [vset regs d [VClosure fi [gather regs caps]]] handlers]
     [OCallV d fr args] [ER [vset regs d [call-closure funcs [nth regs fr] [gather regs args] handlers]] handlers]]]
 
@@ -309,11 +314,12 @@
     [VUnit]                                       ; unhandled effect: unit
     [exec-func funcs [nth funcs fi] vals handlers]]]
 
-[fn find-handler [handlers nm]
-  [loop [fk [- [len handlers] 1]]
+[fn find-handler [handlers nm] [match handlers [HStk fs] [find-in-frames fs nm]]]
+[fn find-in-frames [fs nm]
+  [loop [fk [- [len fs] 1]]
     [if [< fk 0] -1
-      [if [>= [find-in-frame [nth handlers fk] nm] 0]
-        [find-in-frame [nth handlers fk] nm]
+      [if [>= [find-in-frame [nth fs fk] nm] 0]
+        [find-in-frame [nth fs fk] nm]
         [recur [- fk 1]]]]]]
 
 [fn find-in-frame [frame nm]
@@ -330,7 +336,7 @@
 
 [fn run-module [m]
   [match m [Module funcs]
-    [match [find-main funcs] :none [VUnit] mi [exec-func funcs [nth funcs mi] #[] #[]]]]]
+    [match [find-main funcs] :none [VUnit] mi [exec-func funcs [nth funcs mi] #[] [HStk #[]]]]]]
 
 ; Lower a program (vector of Forms) to EIR and run it; returns main's value.
 [fn eir-run [forms] [run-module [lower-program forms]]]

@@ -16,7 +16,7 @@
   [DConcat Doc Doc]
   [DGroup Doc]]
 
-[type Cmd [Cmd i64 i64 Doc]]
+[type Cmd [Cmd i64 Keyword Doc]]
 [type Stk SNil [SCons Cmd Stk]]
 
 [fn dconcat-all [docs]

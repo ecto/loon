@@ -28,7 +28,8 @@
 
 ; ── Core types ─────────────────────────────────────────────────────────────
 
-[type Span [Span i64 i64]]
+; Two ints: shared freely by the forms built from one source range.
+[derive Copy [type Span [Span i64 i64]]]
 
 ; The single shared surface Form. Symbols carry a scope-set slot (a vector of
 ; scope ids, empty at read time) reserved for Stage-2 scope-set hygiene (D2),
