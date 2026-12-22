@@ -160,18 +160,52 @@ impl ModuleCache {
 
     /// Resolve a dotted module path to a file path.
     /// `"http.server"` with base `/src` → `/src/http/server.oo`
+    ///
+    /// Looks in `base_dir` (the importing file's directory) first, then
+    /// in each ancestor up to and including the project root: the nearest
+    /// directory holding `pkg.oo`, `pkg.loon` or `.git`. A file next to the
+    /// importer shadows one further up. With no root marker on the path
+    /// there is no upward walk. When nothing exists, the path under
+    /// `base_dir` is returned, so the "cannot read" error names it.
     pub fn resolve_path(module_path: &str, base_dir: &Path) -> PathBuf {
-        let parts: Vec<&str> = module_path.split('.').collect();
-        let mut path = base_dir.to_path_buf();
-        for part in &parts {
-            path = path.join(part);
+        let local = Self::candidate(module_path, base_dir);
+        if local.exists() {
+            return local;
         }
+        let Some(root) = Self::project_root(base_dir) else {
+            return local;
+        };
+        base_dir
+            .ancestors()
+            .skip(1)
+            .take_while(|d| d.starts_with(&root))
+            .map(|d| Self::candidate(module_path, d))
+            .find(|p| p.exists())
+            .unwrap_or(local)
+    }
+
+    /// `<dir>/a/b.oo` if it exists, else `<dir>/a/b.loon`.
+    fn candidate(module_path: &str, dir: &Path) -> PathBuf {
+        let path = module_path
+            .split('.')
+            .fold(dir.to_path_buf(), |p, part| p.join(part));
         let oo = path.with_extension("oo");
         if oo.exists() {
             oo
         } else {
             path.with_extension("loon")
         }
+    }
+
+    /// The nearest ancestor of `dir` (inclusive) holding a root marker.
+    fn project_root(dir: &Path) -> Option<PathBuf> {
+        dir.ancestors()
+            .find(|d| {
+                ["pkg.oo", "pkg.loon", ".git"]
+                    .iter()
+                    .any(|m| d.join(m).exists())
+            })
+            .map(Path::to_path_buf)
     }
 
     /// Check if a module path corresponds to a package dependency.
