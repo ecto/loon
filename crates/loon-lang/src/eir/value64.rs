@@ -46,9 +46,17 @@ impl Val {
 
     // ── Constructors ──────────────────────────────────────────────────
 
+    /// A float. Every NaN is stored as the canonical (positive, quiet) NaN:
+    /// a NaN with the sign bit set has the same bits as a NaN-boxed tag
+    /// (`BASE` is `SIGN | QNAN`), so `0.0 / 0.0` on x86, which yields a
+    /// negative NaN, would otherwise read back as a pointer or a function.
     #[inline(always)]
     pub fn float(f: f64) -> Self {
-        Val(f.to_bits())
+        if f.is_nan() {
+            Val(f64::NAN.to_bits())
+        } else {
+            Val(f.to_bits())
+        }
     }
 
     #[inline(always)]
@@ -318,6 +326,16 @@ mod tests {
         // NaN is a float in our scheme (it doesn't have the SIGN bit set)
         assert!(nan.is_float());
         assert!(nan.as_float().is_nan());
+    }
+
+    #[test]
+    fn negative_nan_is_canonicalized() {
+        // -NaN has the sign bit set, the same prefix as a NaN-boxed tag.
+        let v = Val::float(-f64::NAN);
+        assert!(v.is_float(), "a negative NaN must stay a float");
+        assert!(v.as_float().is_nan());
+        let zero = std::hint::black_box(0.0f64);
+        assert!(Val::float(zero / zero).is_float());
     }
 
     #[test]

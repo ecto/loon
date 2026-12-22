@@ -444,14 +444,17 @@ fn backends_agree() {
 /// Integer division (`quot`) / modulo by zero must RAISE on BOTH backends — never
 /// silently return `()`. The EIR VM used to return unit here (a silent-failure
 /// regression); it now raises a "division by zero" / "modulo by zero" runtime
-/// error, agreeing with the interpreter. `/` by zero is IEEE (inf), even for
-/// two Ints (`/` is true division), NOT an error, on both backends.
+/// error, agreeing with the interpreter. `/` by zero raises "division by
+/// zero" too, for Int and Float operands alike: it is never inf or NaN.
 #[test]
 fn int_divide_by_zero_raises_on_both_backends() {
     for (src, needle) in [
         ("[fn main [] [println [quot 5 0]]]", "division by zero"),
         ("[fn main [] [println [mod 5 0]]]", "modulo by zero"),
         ("[fn main [] [println [% 5 0]]]", "modulo by zero"),
+        ("[fn main [] [println [/ 1 0]]]", "division by zero"),
+        ("[fn main [] [println [/ 1.0 0.0]]]", "division by zero"),
+        ("[fn main [] [println [/ 0.0 0.0]]]", "division by zero"),
     ] {
         let eir = eir_output(src);
         let interp = interp_output(src);
@@ -466,14 +469,6 @@ fn int_divide_by_zero_raises_on_both_backends() {
             eir.unwrap_err()
         );
     }
-
-    // Float division by zero stays IEEE (infinity), not an error, on both.
-    let finf = "[fn main [] [println [/ 1 0]]]";
-    assert!(eir_output(finf).is_ok(), "float /0.0 must not error on EIR");
-    assert!(
-        interp_output(finf).is_ok(),
-        "float /0.0 must not error on interp"
-    );
 }
 
 /// Destructuring `let` with too few elements (or a non-sequence value) must

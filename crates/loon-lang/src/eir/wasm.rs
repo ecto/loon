@@ -578,7 +578,15 @@ impl<'a> CompileCtx<'a> {
         match op {
             BinOp::Div => {
                 // True division: the operands are ints on this backend, so
-                // convert both, divide as f64, and keep the raw f64 bits.
+                // convert both, divide as f64, and keep the raw f64 bits. A
+                // zero divisor traps, as i64.div_s does for `quot`: it is an
+                // error in Loon, never inf or NaN (so no NaN-box collision).
+                out.push(WasmInstr::LocalGet(rhs.0));
+                emit_unbox_int(out);
+                out.push(WasmInstr::I64Eqz);
+                out.push(WasmInstr::If(BlockType::Empty));
+                out.push(WasmInstr::Unreachable);
+                out.push(WasmInstr::End);
                 out.push(WasmInstr::LocalGet(lhs.0));
                 emit_unbox_int(out);
                 out.push(WasmInstr::F64ConvertI64S);
@@ -588,17 +596,6 @@ impl<'a> CompileCtx<'a> {
                 out.push(WasmInstr::F64Div);
                 out.push(WasmInstr::I64ReinterpretF64);
                 out.push(WasmInstr::LocalSet(dst.0));
-                // 0/0 is NaN, and a negative NaN's bits collide with the
-                // NaN-box tags: replace any NaN with the canonical one.
-                out.push(WasmInstr::LocalGet(dst.0));
-                out.push(WasmInstr::F64ReinterpretI64);
-                out.push(WasmInstr::LocalGet(dst.0));
-                out.push(WasmInstr::F64ReinterpretI64);
-                out.push(WasmInstr::F64Ne);
-                out.push(WasmInstr::If(BlockType::Empty));
-                out.push(WasmInstr::I64Const(f64::NAN.to_bits() as i64));
-                out.push(WasmInstr::LocalSet(dst.0));
-                out.push(WasmInstr::End);
             }
             BinOp::Mod => {
                 // Floored: ((a rem b) + b) rem b.
@@ -1813,7 +1810,7 @@ mod tests {
     /// The emitted binary must still validate with tail calls enabled.
     #[test]
     fn division_ops_module_validates() {
-        // `/` (f64 convert + div + NaN canonicalization), quot, rem and mod
+        // `/` (zero check + f64 convert + div), quot, rem and mod
         // must all produce a well-typed module.
         let src = "[fn f [a b] [/ a b]] [fn g [a b] [+ [quot a b] [+ [rem a b] [mod a b]]]] \
                    [fn main [] [println [f 7 2]] [println [g -7 2]]]";

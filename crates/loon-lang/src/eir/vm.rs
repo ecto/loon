@@ -2043,7 +2043,13 @@ impl Vm {
                         v.as_int() as f64
                     }
                 };
-                Val::float(f(a) / f(b))
+                let d = f(b);
+                // A zero divisor is an error, never inf or NaN.
+                if d == 0.0 {
+                    return Err(VmError::new(VmErrorKind::DivideByZero("division"))
+                        .with_span(self.current_span));
+                }
+                Val::float(f(a) / d)
             }
             BinOp::Quot | BinOp::Rem | BinOp::Mod => {
                 if !(a.is_int() && b.is_int()) {
@@ -5538,9 +5544,15 @@ mod tests {
         assert_eq!(run("[mod -17 5]").as_int(), 3);
         assert_eq!(run("[% 17 5]").as_int(), 2);
 
-        // Float division by zero is IEEE infinity, NOT an error.
-        assert!(run("[/ 1.0 0.0]").as_float().is_infinite());
-        assert!(run("[/ 1 0]").as_float().is_infinite());
+        // `/` by zero raises too, for Int and Float alike: never inf or NaN.
+        for src in ["[/ 1.0 0.0]", "[/ 1 0]", "[/ 0.0 0.0]"] {
+            let e = eval_eir(&format!("[fn main [] [println {src}]]"))
+                .expect_err("`/` by zero should error");
+            assert!(
+                matches!(e.kind, VmErrorKind::DivideByZero("division")),
+                "{src}: {e}"
+            );
+        }
     }
 
     #[test]

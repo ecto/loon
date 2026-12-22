@@ -96,13 +96,15 @@
           [str
             "[/ 7 2]        ; 3.5  (was 3)\n"
             "[/ 6 3]        ; 2.0  (still a Float)\n"
-            "[/ 1 0]        ; inf  (was a division-by-zero error)\n"
+            "[/ 1.0 0.0]    ; error: division by zero (was inf)\n"
             "[quot 7 2]     ; 3\n"
             "[quot -7 2]    ; -3   truncates toward zero\n"
             "[rem -7 2]     ; -1   sign of the dividend\n"
             "[mod -1 360]   ; 359  sign of the divisor"]]
         [p
           "To migrate, replace [/ a b] with [quot a b] wherever both operands are Ints and you meant integer division. The checker helps: / now has type Num a => a -> a -> Float, so an Int quotient flowing into Int arithmetic is a type error. It is the same on every backend: the EIR VM, the interpreter, wasm, the native JIT and GPU kernels. Programs that define their own mod, rem or quot keep them."]
+        [p
+          "Division by zero is now an error everywhere, for / as well as quot, rem and mod, and for Floats too. [/ 1.0 0.0] used to return inf. In a CAD program an inf or a NaN flows quietly into a dimension or a transform and breaks something far away, so failing at the division is the safer contract."]
 
         [blog-h3 "Landing alongside"]
         [ul-el

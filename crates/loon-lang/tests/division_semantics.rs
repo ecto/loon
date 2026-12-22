@@ -1,8 +1,8 @@
 //! Division semantics (breaking change, approved by Cam):
 //!
 //! - `/` is true division and always returns a Float, also for two Ints:
-//!   `[/ 7 2]` is 3.5 and `[/ 6 3]` is 2.0. A float divide by zero is IEEE
-//!   (inf / NaN), not an error.
+//!   `[/ 7 2]` is 3.5 and `[/ 6 3]` is 2.0. Dividing by zero (0, 0.0 or
+//!   -0.0) is an error, like the integer ops: never inf or NaN.
 //! - `quot` is truncating integer division (Int → Int → Int): the old
 //!   meaning of `/` on Ints. It rounds toward zero, and dividing by zero is
 //!   an error.
@@ -82,9 +82,22 @@ fn slash_on_floats_unchanged() {
 }
 
 #[test]
-fn slash_by_int_zero_is_ieee() {
-    prints("[/ 1 0]", "inf");
-    prints("[/ -1 0]", "-inf");
+fn slash_by_zero_raises() {
+    // A zero divisor is an error for `/` too, Int or Float: in a CAD
+    // program an inf or NaN would flow silently into a dimension.
+    for e in [
+        "[/ 1 0]",
+        "[/ -1 0]",
+        "[/ 0 0]",
+        "[/ 1.0 0.0]",
+        "[/ 1.0 -0.0]",
+        "[/ 0.0 0.0]",
+        "[/ 1 0.0]",
+    ] {
+        raises(e, "division by zero");
+    }
+    // A tiny nonzero divisor is fine.
+    prints("[/ 1.0 0.001]", "1000");
 }
 
 #[test]
@@ -132,6 +145,9 @@ fn quot_rem_identity() {
 fn integer_ops_by_zero_raise() {
     raises("[quot 5 0]", "division by zero");
     raises("[rem 5 0]", "modulo by zero");
+    raises("[% 5 0]", "modulo by zero");
+    raises("[quot -5 0]", "division by zero");
+    raises("[mod 0 0]", "modulo by zero");
     raises("[mod 5 0]", "modulo by zero");
 }
 

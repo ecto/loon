@@ -32,7 +32,7 @@
 //! entry point is reached through a small C-ABI trampoline — see
 //! `ENTRY_TRAMPOLINE`.
 
-use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::{F64, I64};
 use cranelift_codegen::ir::{AbiParam, Function, InstBuilder, MemFlags, Signature, UserFuncName};
 use cranelift_codegen::isa::CallConv;
@@ -756,8 +756,9 @@ fn compile_binop(
 }
 
 /// True division of two ints: convert both to f64, divide, and return the
-/// raw f64 bits (a float `Val`). NaN is canonicalized, because a negative
-/// NaN's bits collide with the NaN-box tags.
+/// raw f64 bits (a float `Val`). A zero divisor returns UNIT, as integer
+/// division does here; it is never inf or NaN. With the divisor nonzero,
+/// two ints cannot produce a NaN, so no NaN-box tag can appear.
 fn compile_true_div(
     builder: &mut FunctionBuilder,
     a: cranelift_codegen::ir::Value,
@@ -768,13 +769,14 @@ fn compile_true_div(
     let b_payload = builder.ins().band(b, payload_mask);
     let a_ext = sign_extend_48(builder, a_payload);
     let b_ext = sign_extend_48(builder, b_payload);
+    let zero = builder.ins().iconst(I64, 0);
+    let is_zero = builder.ins().icmp(IntCC::Equal, b_ext, zero);
     let af = builder.ins().fcvt_from_sint(F64, a_ext);
     let bf = builder.ins().fcvt_from_sint(F64, b_ext);
     let q = builder.ins().fdiv(af, bf);
-    let is_nan = builder.ins().fcmp(FloatCC::Unordered, q, q);
     let bits = builder.ins().bitcast(I64, MemFlags::new(), q);
-    let canon = builder.ins().iconst(I64, f64::NAN.to_bits() as i64);
-    builder.ins().select(is_nan, canon, bits)
+    let unit = builder.ins().iconst(I64, VAL_UNIT as i64);
+    builder.ins().select(is_zero, unit, bits)
 }
 
 /// Compile integer arithmetic: extract payloads, compute, re-box.
@@ -1380,9 +1382,10 @@ mod tests {
         let result = eval_native("[/ 10 4]").unwrap();
         assert!(result.is_float());
         assert_eq!(result.as_float(), 2.5);
-        // 0/0 is a canonical NaN, not a NaN-box tag.
-        let nan = eval_native("[/ 0 0]").unwrap();
-        assert!(nan.is_float() && nan.as_float().is_nan());
+        // A zero divisor is not inf or NaN: it returns UNIT here, as
+        // integer division does, and must not trap.
+        assert!(eval_native("[/ 1 0]").unwrap().is_unit());
+        assert!(eval_native("[/ 0 0]").unwrap().is_unit());
     }
 
     #[test]

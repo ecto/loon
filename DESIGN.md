@@ -116,7 +116,7 @@ true      ; Bool
 ```loon
 [/ 7 2]        ; 3.5   — Float, even for Int operands
 [/ 6 3]        ; 2.0   — still a Float
-[/ 1 0]        ; inf   — IEEE, not an error
+[/ 1 0]        ; error — division by zero, also [/ 1.0 0.0]
 [quot 7 2]     ; 3     — integer division, truncates toward zero
 [quot -7 2]    ; -3
 [rem -7 2]     ; -1    — remainder of quot, sign of the dividend (same as %)
@@ -124,7 +124,9 @@ true      ; Bool
 [mod -1 360]   ; 359   — wraps an angle or index into range
 ```
 
-`quot`, `rem` / `%` and `mod` take Ints only, and a zero divisor is an error. `[= a [+ [* b [quot a b]] [rem a b]]]` holds for every nonzero `b`.
+`quot`, `rem` / `%` and `mod` take Ints only. A zero divisor is an error (see below). `[= a [+ [* b [quot a b]] [rem a b]]]` holds for every nonzero `b`.
+
+**Division by zero is always an error.** `/`, `quot`, `rem` / `%` and `mod` all raise a runtime error on a zero divisor ("division by zero" for `/` and `quot`, "modulo by zero" for `rem` / `%` / `mod`). For `/` this holds for Float operands too: `[/ 1.0 0.0]`, `[/ 1.0 -0.0]` and `[/ 0.0 0.0]` raise rather than returning `inf`, `-inf` or NaN as IEEE 754 would. In a CAD program a silent `inf` or NaN flows into a dimension or a transform and fails far from its cause, or not at all; failing at the division is the safer contract. (A GPU kernel cannot raise. The CPU kernel executor declines instead, and WGSL inherits the device's behaviour, as it already does for integer division.)
 
 Why: `[/ i n]` with Ints from `range` or `floor` used to truncate silently, which turned `[/ 1 4]` into 0. A fraction is almost always what that code means, and the case that wants truncation now says so. The name is `quot` rather than `div` because `quot` / `rem` is the established truncating pair (Clojure, Haskell, Scheme), while `div` means *floored* division in Haskell and Scheme. `mod` is the floored partner of `rem`.
 

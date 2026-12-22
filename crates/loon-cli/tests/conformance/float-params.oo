@@ -1,0 +1,7 @@
+; A function whose parameters are Floats must do Float arithmetic on every
+; backend. The wasm backend infers this from the call sites (all pass a
+; Float); it used to run the parameters' bits through i64 arithmetic.
+[fn stress [load span] [/ [* load span] [* span [* span span]]]]
+[fn main []
+  [println [stress 10.0 5.0]]
+  [println [stress 3.0 2.0]]]

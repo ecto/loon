@@ -1,6 +1,7 @@
 ; `/` is true division: always a Float, also for two Ints. `quot` truncates
 ; toward zero, `rem` (= `%`) has the sign of the dividend, `mod` (floored)
 ; the sign of the divisor.
+; `/` by zero is an error (see slash-div-zero*.oo), never inf or NaN.
 [fn main []
   [println [/ 7 2]]
   [println [/ -7 2]]

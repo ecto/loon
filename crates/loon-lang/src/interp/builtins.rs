@@ -273,7 +273,8 @@ pub fn register_builtins(env: &mut Env) {
         Ok(acc)
     });
 
-    // `/` is true division: always a Float, also for two Ints.
+    // `/` is true division: always a Float, also for two Ints. A zero
+    // divisor (0, 0.0 or -0.0) is an error, never inf or NaN.
     builtin!(env, "/", 2, |_, args: &[Value]| {
         let f = |v: &Value| match v {
             Value::Int(n) => Some(*n as f64),
@@ -281,6 +282,7 @@ pub fn register_builtins(env: &mut Env) {
             _ => None,
         };
         match (f(&args[0]), f(&args[1])) {
+            (Some(_), Some(b)) if b == 0.0 => Err(err("division by zero")),
             (Some(a), Some(b)) => Ok(Value::Float(a / b)),
             _ => Err(err("/ requires numbers")),
         }

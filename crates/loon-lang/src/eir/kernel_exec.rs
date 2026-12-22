@@ -465,7 +465,14 @@ fn binop(bop: BinOp, x: KVal, y: KVal) -> Result<KVal, Error> {
     let float = KVal::either_float(x, y);
     Ok(match bop {
         // True division: always a Float, also for two Ints.
-        BinOp::Div => KVal::F(x.as_f() / y.as_f()),
+        BinOp::Div => {
+            // A zero divisor is an error in Loon, never inf or NaN; the
+            // executor declines rather than invent a value.
+            if y.as_f() == 0.0 {
+                return Err(Error("division by zero in a kernel".into()));
+            }
+            KVal::F(x.as_f() / y.as_f())
+        }
         BinOp::Quot | BinOp::Rem | BinOp::Mod => {
             if float {
                 return Err(Error(format!(
