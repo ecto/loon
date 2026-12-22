@@ -39,7 +39,7 @@
 [fn borrow-builtin? [h]
   [member-streq h
     #["println" "print" "str" "len" "nth" "get" "contains?" "empty?"
-      "+" "-" "*" "/" ">" "<" ">=" "<=" "=" "not" "and" "or"]]]
+      "+" "-" "*" "/" "quot" "rem" "%" "mod" ">" "<" ">=" "<=" "=" "not" "and" "or"]]]
 
 [fn special-form? [h]
   [member-streq h #["let" "if" "match" "do" "fn" "handle" "quote"]]]
