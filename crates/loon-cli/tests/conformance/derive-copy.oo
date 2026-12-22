@@ -1,0 +1,11 @@
+; `[derive Copy [type ...]]` defines the type like a bare `[type ...]`, and
+; its values may be used again after being handed away.
+[derive Copy [type Point [Point i64 i64] [Origin]]]
+[fn same [p] p]
+[fn x-of [p] [match p [Point x _] x [Origin] 0]]
+[fn main []
+  [let p [Point 3 4]]
+  [same p]
+  [println [x-of p]]
+  [println [x-of [same p]]]
+  [println [x-of [Origin]]]]

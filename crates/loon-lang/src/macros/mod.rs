@@ -1169,6 +1169,22 @@ fn make_ast_builtins_prelude(_span: Span) -> Expr {
     Expr::new(ExprKind::List(vec![]), span) // no-op: evaluates to Unit
 }
 
+/// Replace each top-level `[derive Trait [type ...]]` with its type
+/// definition. A derive is a claim for the checker, which has recorded it by
+/// the time a program is lowered; what a backend compiles is the type itself.
+pub fn erase_derives(exprs: Vec<Expr>) -> Vec<Expr> {
+    exprs
+        .into_iter()
+        .map(|expr| match &expr.kind {
+            ExprKind::List(items) if items.len() >= 3 => match &items[0].kind {
+                ExprKind::Symbol(head) if head == "derive" => items[2].clone(),
+                _ => expr,
+            },
+            _ => expr,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

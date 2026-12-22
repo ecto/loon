@@ -4546,7 +4546,10 @@ impl Checker {
                 }
             }
             "fold" | "reduce" => {
-                let coll_first = is_vec(self, &arg_tys[0]);
+                // A vector `init` is not the collection: the function's position
+                // picks the form, as it does at runtime.
+                let coll_first = is_vec(self, &arg_tys[0])
+                    && !matches!(self.subst.resolve(&arg_tys[1]), Type::Fn(..));
                 let (init, f, coll) = if coll_first {
                     (&arg_tys[1], &arg_tys[2], &arg_tys[0])
                 } else {
@@ -6106,7 +6109,7 @@ impl Checker {
             expanded
         };
 
-        self.expanded_program = final_exprs;
+        self.expanded_program = crate::macros::erase_derives(final_exprs);
         self.check_trait_constraints();
         // Ownership modes ride along with the checker so lowering can see them.
         // This is a syntactic pass over the expanded program; its diagnostics
