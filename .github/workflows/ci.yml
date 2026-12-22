@@ -31,6 +31,24 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  # The self-hosted frontend (src/frontend) is checked by differential gates
+  # against the Rust toolchain. They ran only by hand and rotted unnoticed
+  # (#103); keep them in CI.
+  frontend-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build -p loon-cli
+
+      - name: Frontend gates
+        run: bash src/frontend/run-all-gates.sh
+
   test-macos:
     runs-on: macos-latest
     steps:

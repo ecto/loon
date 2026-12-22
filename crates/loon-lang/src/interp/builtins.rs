@@ -678,8 +678,11 @@ pub fn register_builtins(env: &mut Env) {
         }
 
         match args {
-            [Value::Vec(v), init, func] => do_fold(v, init, func),
+            // The function's position picks the form, so a vector `init`
+            // (`[fold #[0] f xs]`) is not mistaken for the collection.
+            [Value::Vec(v), init, func] if func.is_callable() => do_fold(v, init, func),
             [init, func, Value::Vec(v)] if func.is_callable() => do_fold(v, init, func),
+            [Value::Vec(v), init, func] => do_fold(v, init, func),
             [init, func] => {
                 let init_clone = init.clone();
                 let func_clone = func.clone();

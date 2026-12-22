@@ -23,12 +23,12 @@ for driver in "$root"/src/frontend/tests/f2/*.oo; do
   name="$(basename "$driver")"
   orc="$(mktemp /tmp/f2-orc.XXXXXX.oo)"
   cat "$reader" "$driver" > "$orc"
-  oracle="$("$loon" run "$orc" 2>&1)"
+  oracle="$("$loon" run --unchecked "$orc" 2>&1)"
   wrap="$(mktemp /tmp/f2-wrap.XXXXXX.oo)"
   full="$(mktemp /tmp/f2-full.XXXXXX.oo)"
   printf '[fn main [] [eir-run-str [str [IO.read-file "%s"] [IO.read-file "%s"]]]]\n' "$reader" "$driver" > "$wrap"
   cat "${lib[@]}" "$wrap" > "$full"
-  mine="$("$loon" run "$full" 2>&1)"
+  mine="$("$loon" run --unchecked "$full" 2>&1)"
   rm -f "$orc" "$wrap" "$full"
   if [ "$oracle" = "$mine" ]; then
     echo "  pass  $name"; pass=$((pass+1))

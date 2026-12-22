@@ -13,13 +13,13 @@ for driver in "$root"/src/frontend/tests/own-vm/*.oo; do
   name="$(basename "$driver")"
   orc="$(mktemp /tmp/ov-orc.XXXXXX.oo)"
   cat "${guest[@]}" "$driver" > "$orc"
-  oracle="$("$loon" run "$orc" 2>&1)"
+  oracle="$("$loon" run --unchecked "$orc" 2>&1)"
   wrap="$(mktemp /tmp/ov-wrap.XXXXXX.oo)"
   full="$(mktemp /tmp/ov-full.XXXXXX.oo)"
   printf '[fn main [] [eir-run-str [str [IO.read-file "%s"] [IO.read-file "%s"] [IO.read-file "%s"]]]]\n' \
     "${guest[0]}" "${guest[1]}" "$driver" > "$wrap"
   cat "${lib[@]}" "$wrap" > "$full"
-  mine="$("$loon" run "$full" 2>&1)"
+  mine="$("$loon" run --unchecked "$full" 2>&1)"
   rm -f "$orc" "$wrap" "$full"
   if [ "$oracle" = "$mine" ]; then echo "  pass  $name"; pass=$((pass+1));
   else echo "  FAIL  $name"; fail=$((fail+1)); echo "    oracle: $(echo "$oracle" | tr '\n' '|')"; echo "    mine:   $(echo "$mine" | tr '\n' '|')"; fi

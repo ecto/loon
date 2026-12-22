@@ -1513,26 +1513,18 @@ impl<'a> Lower<'a> {
 
             // Test block: check if pattern matches
             self.switch_to(test_b);
-            let matches = self.compile_pattern_test(arm.pattern, scrutinee, span);
-
-            if let Some(cond) = matches {
-                // Check guard if present
-                if let Some(guard_expr) = arm.guard {
-                    // pattern matches → check guard
-                    let guard_block = self.new_block();
-                    self.seal(End::Br(cond, guard_block, next));
-                    self.switch_to(guard_block);
-                    self.push_scope();
-                    self.bind_pattern(arm.pattern, scrutinee);
-                    let guard_val = self.lower_expr(guard_expr);
-                    self.pop_scope();
-                    self.seal(End::Br(guard_val, body_b, next));
-                } else {
-                    self.seal(End::Br(cond, body_b, next));
-                }
+            if let Some(guard_expr) = arm.guard {
+                // pattern matches → check guard
+                let guard_block = self.new_block();
+                self.pattern_branch(arm.pattern, scrutinee, guard_block, next, span);
+                self.switch_to(guard_block);
+                self.push_scope();
+                self.bind_pattern(arm.pattern, scrutinee);
+                let guard_val = self.lower_expr(guard_expr);
+                self.pop_scope();
+                self.seal(End::Br(guard_val, body_b, next));
             } else {
-                // Always matches (variable/wildcard pattern)
-                self.seal(End::Jmp(body_b, Vec::new()));
+                self.pattern_branch(arm.pattern, scrutinee, body_b, next, span);
             }
 
             // Body block: bind pattern vars, evaluate body, jump to merge
@@ -1559,6 +1551,72 @@ impl<'a> Lower<'a> {
         let func = &mut self.module.funcs[self.cur_func.unwrap()];
         func.blocks[merge_block.0 as usize].params.push(result);
         result
+    }
+
+    /// Seal the current block with a test of `pattern` against `scrutinee`,
+    /// jumping to `on_match` or `on_fail`. Constructor and vector patterns
+    /// test their shape first and only then descend into refutable
+    /// sub-patterns, so a field is never read from a value of the wrong
+    /// shape (the wasm backend loads fields through an unchecked pointer).
+    fn pattern_branch(
+        &mut self,
+        pattern: &Expr,
+        scrutinee: Reg,
+        on_match: BlockId,
+        on_fail: BlockId,
+        span: Span,
+    ) {
+        let fields: &[Expr] = match &pattern.kind {
+            ExprKind::List(items) if self.is_ctor_pattern(pattern) => &items[1..],
+            ExprKind::Vec(items) | ExprKind::Tuple(items) => items,
+            _ => {
+                match self.compile_pattern_test(pattern, scrutinee, span) {
+                    Some(cond) => self.seal(End::Br(cond, on_match, on_fail)),
+                    None => self.seal(End::Jmp(on_match, Vec::new())),
+                }
+                return;
+            }
+        };
+        let shape = self
+            .compile_pattern_test(pattern, scrutinee, span)
+            .expect("constructor and vector patterns always test their shape");
+        let mut next = self.new_block();
+        self.seal(End::Br(shape, next, on_fail));
+        for (i, sub) in fields.iter().enumerate() {
+            if !self.is_refutable(sub) {
+                continue;
+            }
+            self.switch_to(next);
+            let r = self.reg();
+            self.emit(Op::Field(r, scrutinee, Selector::Index(i as u16), sub.span));
+            next = self.new_block();
+            self.pattern_branch(sub, r, next, on_fail, span);
+        }
+        self.switch_to(next);
+        self.seal(End::Jmp(on_match, Vec::new()));
+    }
+
+    fn is_ctor_pattern(&self, pattern: &Expr) -> bool {
+        match &pattern.kind {
+            ExprKind::List(items) => matches!(
+                items.first().map(|h| &h.kind),
+                Some(ExprKind::Symbol(c)) if self.ctor_map.contains_key(c.as_str())
+            ),
+            _ => false,
+        }
+    }
+
+    /// Can `pattern` fail to match? Variables and wildcards cannot.
+    fn is_refutable(&self, pattern: &Expr) -> bool {
+        match &pattern.kind {
+            ExprKind::Symbol(s) if s.starts_with(':') => true,
+            ExprKind::Symbol(s) if s.starts_with(char::is_uppercase) => {
+                self.ctor_map.contains_key(s.as_str())
+            }
+            ExprKind::Symbol(_) => false,
+            ExprKind::List(_) => self.is_ctor_pattern(pattern),
+            _ => true,
+        }
     }
 
     /// Compile a pattern test — returns Some(cond_reg) if the pattern
@@ -1663,32 +1721,32 @@ impl<'a> Lower<'a> {
             }
 
             // Vector/tuple pattern: #[a b] or (a, b) — matches a vector or
-            // tuple of exactly that length (Rust slice-pattern prior), with
-            // element subpatterns matched recursively.
+            // tuple of exactly that length (Rust slice-pattern prior). This
+            // is the shape test only; `pattern_branch` matches the element
+            // subpatterns once the length is known to fit.
             ExprKind::Vec(items) | ExprKind::Tuple(items) => {
                 let len_r = self.reg();
                 self.emit(Op::Builtin(len_r, Built::SeqLen, vec![scrutinee], span));
                 let expected = self.reg();
                 self.emit(Op::Lit(expected, Lit::Int(items.len() as i64), span));
-                let mut cond = self.reg();
+                let cond = self.reg();
                 self.emit(Op::Bin(cond, BinOp::Eq, len_r, expected, span));
-                // Element subtests are side-effect free and safe to evaluate
-                // eagerly even when the length test fails (out-of-range Field
-                // yields unit, which simply fails the comparison), so a flat
-                // non-short-circuit And chain is correct.
-                for (i, item) in items.iter().enumerate() {
-                    let elem = self.reg();
-                    self.emit(Op::Field(elem, scrutinee, Selector::Index(i as u16), span));
-                    if let Some(sub) = self.compile_pattern_test(item, elem, span) {
-                        let both = self.reg();
-                        self.emit(Op::Bin(both, BinOp::And, cond, sub, span));
-                        cond = both;
-                    }
-                }
                 Some(cond)
             }
 
             _ => None,
+        }
+    }
+
+    /// Does `pattern` bind any variable (at any depth)?
+    fn pattern_binds(pattern: &Expr) -> bool {
+        match &pattern.kind {
+            ExprKind::Symbol(s) => {
+                s != "_" && !s.starts_with(':') && !s.starts_with(char::is_uppercase)
+            }
+            ExprKind::List(items) => items.iter().skip(1).any(Self::pattern_binds),
+            ExprKind::Vec(items) | ExprKind::Tuple(items) => items.iter().any(Self::pattern_binds),
+            _ => false,
         }
     }
 
@@ -1700,23 +1758,21 @@ impl<'a> Lower<'a> {
                 self.bind(s, scrutinee);
             }
             ExprKind::List(items) if !items.is_empty() => {
-                // Constructor pattern: [Ctor field1 field2]
-                if let ExprKind::Symbol(ctor) = &items[0].kind {
+                // Constructor pattern: [Ctor field1 field2], fields may nest.
+                if let ExprKind::Symbol(_) = &items[0].kind {
                     for (i, field) in items[1..].iter().enumerate() {
-                        if let ExprKind::Symbol(name) = &field.kind {
-                            if name != "_" {
-                                let r = self.reg();
-                                self.emit(Op::Field(
-                                    r,
-                                    scrutinee,
-                                    Selector::Index(i as u16),
-                                    field.span,
-                                ));
-                                self.bind(name, r);
-                            }
+                        if !Self::pattern_binds(field) {
+                            continue;
                         }
+                        let r = self.reg();
+                        self.emit(Op::Field(
+                            r,
+                            scrutinee,
+                            Selector::Index(i as u16),
+                            field.span,
+                        ));
+                        self.bind_pattern(field, r);
                     }
-                    let _ = ctor; // used for tag check in full implementation
                 }
             }
             ExprKind::Vec(items) | ExprKind::Tuple(items) => {

@@ -39,7 +39,7 @@ prog="$(mktemp /tmp/loon-inline.XXXXXX.oo)"
 trap 'rm -f "$prog"' EXIT
 cat "${libs[@]}" "$driver" > "$prog"
 
-out="$("$loon" run "$prog")"
+out="$("$loon" run --unchecked "$prog")"
 echo "$out"
 if echo "$out" | grep -q "FAIL"; then
   echo "INLINE GATE ($mode): FAIL"; exit 1
