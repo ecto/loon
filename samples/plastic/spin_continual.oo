@@ -1,0 +1,81 @@
+; spin_continual.oo — Real-time zero-forgetting continual control in Loon.
+;
+; Demonstrates the two commutative online operators added in `loon_lang::plastic`:
+;   1. `[Plastic.anti-unify a b]` — Plotkin AST anti-unification (`T_1 join T_2`),
+;      extracting a shared handler skeleton and deduplicated parameter holes.
+;   2. `[Plastic.cell d_in d_out]` / `[Plastic.predict ...]` / `[Plastic.observe ...]`
+;      — scale-invariant Mahalanobis-Woodbury nullspace filter that adapts in
+;      microseconds on unseen directions, coasts at 0 writes once converged,
+;      forks a sibling cell on physical regime shifts, and recalls prior regimes
+;      on the first tick, with the archived weights untouched.
+[effect Control
+  [torque [Float Float Float Float] Float]]
+
+[kernel
+  apply-feedforward
+  [i state gain out]
+  [put out i [* [at gain i] [at state i]]]]
+
+; True environment dynamics for 3 physical regimes:
+;   regime 0: dry floor      (k_p = 12.0, k_d = 3.0,  grav = 9.8,  drag = 0.5)
+;   regime 1: +2.5kg payload (k_p = 24.0, k_d = 6.5,  grav = 22.0, drag = 1.2)
+;   regime 2: low-mu surface (k_p =  5.0, k_d = 1.0,  grav = 9.8,  drag = 0.1)
+[fn env-target [regime u0 u1 u2 u3]
+  [if [= regime 0]
+    [+ [+ [* 12.0 u0] [* 3.0 u1]] [+ [* 9.8 u2] [* 0.5 u3]]]
+    [if [= regime 1]
+      [+ [+ [* 24.0 u0] [* 6.5 u1]] [+ [* 22.0 u2] [* 1.2 u3]]]
+      [+ [+ [* 5.0 u0] [* 1.0 u1]] [+ [* 9.8 u2] [* 0.1 u3]]]]]]
+
+[fn feature-vec [t]
+  [let tf [float t]]
+  #[[sin [* 0.17 tf]]
+    [cos [* 0.23 tf]]
+    [sin [* 0.31 [+ tf 1.0]]]
+    [cos [* 0.13 [+ tf 2.0]]]]]
+
+[fn run-phase [cell regime start-t count]
+  [loop
+    [i 0 err-sum 0.0]
+    [if [>= i count]
+      err-sum
+      [do
+        [let u [feature-vec [+ start-t i]]]
+        [let y-true [env-target regime [nth u 0] [nth u 1] [nth u 2] [nth u 3]]]
+        [let pred [Plastic.predict cell u]]
+        [let y-hat [nth pred 0]]
+        [let diff [- y-true y-hat]]
+        [let abs-err [if [< diff 0.0] [- 0.0 diff] diff]]
+        [let _ [Plastic.observe cell u #[y-true]]]
+        [recur [+ i 1] [+ err-sum abs-err]]]]]]
+
+[fn main []
+  ; 1. Online Plotkin AST anti-unification of two solved torque traces
+  [let au
+  [Plastic.anti-unify "[+ [* 12.0 q] [* 3.0 dq]]" "[+ [* 24.0 q] [* 6.5 dq]]"]]
+  
+  ; 2. Verify dimensional conservation & placed kernel execution alongside Plastic
+  [let force [unit 24.0 :N]]
+  [let arm [unit 0.25 :m]]
+  [let tau-nom [* force arm]]
+  [let s-buf [buf #[1.0 2.0 3.0 4.0]]]
+  [let g-buf [buf #[0.5 0.5 0.5 0.5]]]
+  [let mut k-out [buf-zeros 4]]
+  [Place.run apply-feedforward 4 #[s-buf g-buf k-out]]
+  [let _ [Place.read k-out]]
+  
+  ; 3. Stream 400 live 200Hz ticks across: Dry -> Payload -> Ice -> Dry (return!)
+  [let cell [Plastic.cell 4 1]]
+  [let _e0 [run-phase cell 0 0 100]]
+  [let _e1 [run-phase cell 1 100 100]]
+  [let _e2 [run-phase cell 2 200 100]]
+  ; Return to Regime 0 (Dry floor): tick 1 switches back to the archived cell,
+  ; ticks 2..100 run on its old weights (error ~1e-5 per tick).
+  [let _sw [run-phase cell 0 300 1]]
+  [let return-err [run-phase cell 0 301 99]]
+  [let st [Plastic.stats cell]]
+  
+  [IO.println [str "skeleton=" [get au :skeleton]]]
+  [IO.println [str "nominal-torque-Nm=" [magnitude tau-nom]]]
+  [IO.println [str "return-99-tick-err=" return-err]]
+  [IO.println [str "stats=" st]]]

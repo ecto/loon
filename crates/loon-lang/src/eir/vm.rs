@@ -422,6 +422,10 @@ pub struct Vm {
     output: Vec<String>,
     /// Placement accounting: launches, transfers, and residency hits.
     pub place_stats: crate::eir::place::PlaceStats,
+    /// Live continual-learning Woodbury banks allocated by `Plastic.cell`.
+    pub plastic_banks: Vec<crate::plastic::MahalanobisWoodburyBank>,
+    /// Live query-driven finite-state learners allocated by `Automaton.new`.
+    pub automata: Vec<crate::automaton::Automaton>,
     /// Where kernels run when nothing handles `Place`.
     pub place_mode: crate::eir::place::Mode,
     /// Device-side residency, when running in device mode.
@@ -542,6 +546,8 @@ impl Vm {
             current_span: Span::ZERO,
             heap_stats: HeapStats::default(),
             place_stats: crate::eir::place::PlaceStats::default(),
+            plastic_banks: Vec::new(),
+            automata: Vec::new(),
             place_mode: crate::eir::place::Mode::default(),
             place_device: crate::eir::place::Device::default(),
             parked: None,
@@ -1402,9 +1408,12 @@ impl Vm {
         match self.get_obj(f).cloned() {
             Some(Obj::Continuation { .. }) => {
                 let v = args.first().copied().unwrap_or(Val::UNIT);
+                // Called from Rust there is no `handle` frame below to return
+                // into, so push one: a later perform in the resumed segment
+                // unwinds to it.
                 let depth = self.frames.len();
-                self.resume_continuation(f, v, None)?;
-                self.execute(depth)
+                self.resume_continuation(f, v, Some(RET_DISCARD))?;
+                self.execute(depth + 1)
             }
             Some(Obj::Closure(fid, caps)) => self.run_call_with_captures(fid, args, caps),
             _ => Err(VmError::new(VmErrorKind::NotCallable).with_span(self.current_span)),
@@ -4367,6 +4376,289 @@ impl Vm {
             ("Const", "c") => Val::float(299_792_458.0),
             ("Physics", "yield-strength") => Val::float(250.0),
             ("Physics", "gravity") => Val::float(9.80665),
+            ("Plastic", "cell") => {
+                let d_in = args.first().map(|v| v.as_int().max(1) as usize).unwrap_or(1);
+                let d_out = args.get(1).map(|v| v.as_int().max(1) as usize).unwrap_or(1);
+                let id = self.plastic_banks.len();
+                self.plastic_banks
+                    .push(crate::plastic::MahalanobisWoodburyBank::new(d_in, d_out));
+                Val::int(id as i64)
+            }
+            ("Plastic", "predict") => {
+                let id = args.first().map(|v| v.as_int() as usize).unwrap_or(usize::MAX);
+                let u_val = args.get(1).copied().unwrap_or(Val::UNIT);
+                let u_vec = self.extract_f64_vec(u_val, "Plastic.predict")?;
+                let bank = self.plastic_banks.get(id).ok_or_else(|| {
+                    VmError::new(VmErrorKind::BuiltinType(format!(
+                        "Plastic.predict: invalid cell id {id}"
+                    )))
+                    .with_span(self.current_span)
+                })?;
+                if u_vec.len() != bank.d_in {
+                    return Err(VmError::new(VmErrorKind::BuiltinType(format!(
+                        "Plastic.predict: expected {} features, got {}",
+                        bank.d_in,
+                        u_vec.len()
+                    )))
+                    .with_span(self.current_span));
+                }
+                let pred = bank.predict(&u_vec);
+                let items: ImVec = pred.into_iter().map(Val::float).collect();
+                self.alloc(Obj::Vec(items))
+            }
+            ("Plastic", "confidence") => {
+                let id = args.first().map(|v| v.as_int() as usize).unwrap_or(usize::MAX);
+                let u_val = args.get(1).copied().unwrap_or(Val::UNIT);
+                let u_vec = self.extract_f64_vec(u_val, "Plastic.confidence")?;
+                let bank = self.plastic_banks.get(id).ok_or_else(|| {
+                    VmError::new(VmErrorKind::BuiltinType(format!(
+                        "Plastic.confidence: invalid cell id {id}"
+                    )))
+                    .with_span(self.current_span)
+                })?;
+                if u_vec.len() != bank.d_in {
+                    return Err(VmError::new(VmErrorKind::BuiltinType(format!(
+                        "Plastic.confidence: expected {} features, got {}",
+                        bank.d_in,
+                        u_vec.len()
+                    )))
+                    .with_span(self.current_span));
+                }
+                let conf = bank.confidence(&u_vec);
+                let pred: ImVec = conf.pred.iter().copied().map(Val::float).collect();
+                let pred_val = self.alloc(Obj::Vec(pred));
+                let pairs = [
+                    ("pred", pred_val),
+                    ("active", Val::int(conf.active as i64)),
+                    ("n", Val::int(conf.n as i64)),
+                    ("settled", Val::bool(conf.settled)),
+                    ("sigma", Val::float(conf.sigma)),
+                    ("leverage", Val::float(conf.leverage)),
+                    ("fit-stderr", Val::float(conf.fit_stderr)),
+                    ("stderr", Val::float(conf.stderr)),
+                    ("novelty", Val::float(conf.novelty)),
+                ];
+                let mut map = ImMap::new();
+                for (k, v) in pairs {
+                    let key = self.intern_sym(k);
+                    map.insert(key, v);
+                }
+                self.alloc(Obj::Map(map))
+            }
+            ("Plastic", "observe") => {
+                let id = args.first().map(|v| v.as_int() as usize).unwrap_or(usize::MAX);
+                let u_val = args.get(1).copied().unwrap_or(Val::UNIT);
+                let y_val = args.get(2).copied().unwrap_or(Val::UNIT);
+                let u_vec = self.extract_f64_vec(u_val, "Plastic.observe")?;
+                let y_vec = self.extract_f64_vec(y_val, "Plastic.observe")?;
+                let bank = self.plastic_banks.get_mut(id).ok_or_else(|| {
+                    VmError::new(VmErrorKind::BuiltinType(format!(
+                        "Plastic.observe: invalid cell id {id}"
+                    )))
+                    .with_span(self.current_span)
+                })?;
+                if u_vec.len() != bank.d_in || y_vec.len() != bank.d_out {
+                    return Err(VmError::new(VmErrorKind::BuiltinType(format!(
+                        "Plastic.observe: shape mismatch (got {}->{}, expected {}->{})",
+                        u_vec.len(),
+                        y_vec.len(),
+                        bank.d_in,
+                        bank.d_out
+                    )))
+                    .with_span(self.current_span));
+                }
+                let outcome = bank.observe(&u_vec, &y_vec);
+                self.intern_sym(outcome.keyword())
+            }
+            ("Plastic", "stats") => {
+                let id = args.first().map(|v| v.as_int() as usize).unwrap_or(usize::MAX);
+                let (active, cells, updates, forks, switches, coasts) = {
+                    let bank = self.plastic_banks.get(id).ok_or_else(|| {
+                        VmError::new(VmErrorKind::BuiltinType(format!(
+                            "Plastic.stats: invalid cell id {id}"
+                        )))
+                        .with_span(self.current_span)
+                    })?;
+                    (
+                        bank.active as i64,
+                        bank.cells.len() as i64,
+                        bank.updates as i64,
+                        bank.forks as i64,
+                        bank.switches as i64,
+                        bank.coasts as i64,
+                    )
+                };
+                let pairs = [
+                    ("active", active),
+                    ("cells", cells),
+                    ("updates", updates),
+                    ("forks", forks),
+                    ("switches", switches),
+                    ("coasts", coasts),
+                ];
+                let mut map = ImMap::new();
+                for (k, v) in pairs {
+                    let key = self.intern_sym(k);
+                    map.insert(key, Val::int(v));
+                }
+                self.alloc(Obj::Map(map))
+            }
+            ("Automaton", "new") => {
+                let alphabet = args.first().map(|v| v.as_int().max(1) as usize).unwrap_or(1);
+                let margin = args.get(1).map(|v| v.as_int().max(1) as u32).unwrap_or(1);
+                let id = self.automata.len();
+                self.automata.push(crate::automaton::Automaton::new(
+                    crate::automaton::Config::new(alphabet, margin),
+                ));
+                Val::int(id as i64)
+            }
+            ("Automaton", "tune") => {
+                let id = self.automaton_id(args, "Automaton.tune")?;
+                let key = args.get(1).map(|v| self.val_to_string(*v)).unwrap_or_default();
+                let value = args.get(2).map(|v| v.as_int()).unwrap_or(0);
+                let cfg = &mut self.automata[id].cfg;
+                match key.trim_start_matches(':') {
+                    "eq-needed" => cfg.eq_needed = value.max(1) as u32,
+                    "max-states" => cfg.max_states = value.max(1) as usize,
+                    "pump" => cfg.pump = value != 0,
+                    "recall-n" => cfg.recall_n = value.max(1) as u32,
+                    "recheck-n" => cfg.recheck_n = value.max(0) as usize,
+                    other => {
+                        return Err(VmError::new(VmErrorKind::BuiltinType(format!(
+                            "Automaton.tune: unknown key {other}"
+                        )))
+                        .with_span(self.current_span));
+                    }
+                }
+                Val::int(id as i64)
+            }
+            ("Automaton", "observe") => {
+                let id = self.automaton_id(args, "Automaton.observe")?;
+                let w = self.extract_tokens(args.get(1).copied().unwrap_or(Val::UNIT), "Automaton.observe")?;
+                let y = self.extract_f64_vec(args.get(2).copied().unwrap_or(Val::UNIT), "Automaton.observe")?;
+                let outcome = self.automata[id].observe(&w, &y);
+                self.intern_sym(outcome.keyword())
+            }
+            ("Automaton", "plan") => {
+                let id = self.automaton_id(args, "Automaton.plan")?;
+                let n = args.get(1).map(|v| v.as_int().max(0) as usize).unwrap_or(1);
+                let plan = self.automata[id].plan(n);
+                let mut items = Vec::with_capacity(plan.len());
+                for w in plan {
+                    let toks: ImVec = w.into_iter().map(|t| Val::int(t as i64)).collect();
+                    items.push(self.alloc(Obj::Vec(toks)));
+                }
+                self.alloc(Obj::Vec(items.into_iter().collect()))
+            }
+            ("Automaton", "predict") => {
+                let id = self.automaton_id(args, "Automaton.predict")?;
+                let w = self.extract_tokens(args.get(1).copied().unwrap_or(Val::UNIT), "Automaton.predict")?;
+                let pred = self.automata[id].predict(&w).unwrap_or_default();
+                self.automaton_output(id, &pred)
+            }
+            ("Automaton", "ready") => {
+                let id = self.automaton_id(args, "Automaton.ready")?;
+                Val::bool(self.automata[id].ready())
+            }
+            ("Automaton", "confidence") => {
+                let id = self.automaton_id(args, "Automaton.confidence")?;
+                let w = self.extract_tokens(args.get(1).copied().unwrap_or(Val::UNIT), "Automaton.confidence")?;
+                let pred = self.automata[id].predict(&w).unwrap_or_default();
+                let pred_val = self.automaton_output(id, &pred);
+                let a = &self.automata[id];
+                let pairs = [
+                    ("pred", pred_val),
+                    ("ready", Val::bool(a.ready())),
+                    ("known", Val::bool(a.known(&w).is_some())),
+                    ("states", Val::int(a.states() as i64)),
+                    ("passed", Val::int(a.passed() as i64)),
+                    ("needed", Val::int(a.cfg.eq_needed as i64)),
+                ];
+                let mut map = ImMap::new();
+                for (k, v) in pairs {
+                    let key = self.intern_sym(k);
+                    map.insert(key, v);
+                }
+                self.alloc(Obj::Map(map))
+            }
+            ("Automaton", "stats") => {
+                let id = self.automaton_id(args, "Automaton.stats")?;
+                let a = &self.automata[id];
+                let pairs = [
+                    ("states", a.states() as i64),
+                    ("suffixes", a.suffixes() as i64),
+                    ("rank", a.hankel_rank() as i64),
+                    ("recorded", a.recorded() as i64),
+                    ("observations", a.stats.observations as i64),
+                    ("counterexamples", a.stats.counterexamples as i64),
+                    ("passed", a.passed() as i64),
+                    ("ready", a.ready() as i64),
+                    ("diverged", a.diverged() as i64),
+                    ("regimes", a.regimes() as i64),
+                    ("shifts", a.stats.shifts as i64),
+                    ("recalls", a.stats.recalls as i64),
+                    ("bytes", a.bytes() as i64),
+                ];
+                let mut map = ImMap::new();
+                for (k, v) in pairs {
+                    let key = self.intern_sym(k);
+                    map.insert(key, Val::int(v));
+                }
+                self.alloc(Obj::Map(map))
+            }
+            ("Automaton", "table") => {
+                let id = self.automaton_id(args, "Automaton.table")?;
+                let (trans, out, access) = self.automata[id].table().unwrap_or_default();
+                let mut t_rows = Vec::new();
+                for row in &trans {
+                    let items: ImVec = row.iter().map(|&q| Val::int(q as i64)).collect();
+                    t_rows.push(self.alloc(Obj::Vec(items)));
+                }
+                let mut o_rows = Vec::new();
+                for row in &out {
+                    o_rows.push(self.automaton_output(id, row));
+                }
+                let mut a_rows = Vec::new();
+                for row in &access {
+                    let items: ImVec = row.iter().map(|&t| Val::int(t as i64)).collect();
+                    a_rows.push(self.alloc(Obj::Vec(items)));
+                }
+                let t_val = self.alloc(Obj::Vec(t_rows.into_iter().collect()));
+                let o_val = self.alloc(Obj::Vec(o_rows.into_iter().collect()));
+                let a_val = self.alloc(Obj::Vec(a_rows.into_iter().collect()));
+                let mut map = ImMap::new();
+                for (k, v) in [("trans", t_val), ("out", o_val), ("access", a_val)] {
+                    let key = self.intern_sym(k);
+                    map.insert(key, v);
+                }
+                self.alloc(Obj::Map(map))
+            }
+            ("Plastic", "anti-unify") => {
+                let s1 = args
+                    .first()
+                    .map(|v| self.val_to_string(*v))
+                    .unwrap_or_default();
+                let s2 = args
+                    .get(1)
+                    .map(|v| self.val_to_string(*v))
+                    .unwrap_or_default();
+                let au = crate::plastic::anti_unify_sources(&s1, &s2).map_err(|e| {
+                    VmError::new(VmErrorKind::BuiltinType(format!("Plastic.anti-unify: {e}")))
+                        .with_span(self.current_span)
+                })?;
+                let skel_val = self.alloc_str(au.skeleton.to_string());
+                let mut param_vals = Vec::with_capacity(au.params.len());
+                for p in &au.params {
+                    param_vals.push(self.alloc_str(p.name.clone()));
+                }
+                let params_vec = self.alloc(Obj::Vec(param_vals.into_iter().collect()));
+                let mut map = ImMap::new();
+                let k_skel = self.intern_sym("skeleton");
+                let k_params = self.intern_sym("params");
+                map.insert(k_skel, skel_val);
+                map.insert(k_params, params_vec);
+                self.alloc(Obj::Map(map))
+            }
             _ => {
                 return Err(
                     VmError::new(VmErrorKind::UnhandledEffect(format!("{effect}.{op}")))
@@ -4381,6 +4673,69 @@ impl Vm {
     /// Render a value the way `println` would, for hosts outside this module.
     pub fn val_to_string_public(&self, val: Val) -> String {
         self.val_to_string(val)
+    }
+
+    fn automaton_id(&self, args: &[Val], ctx: &str) -> Result<usize, VmError> {
+        let id = args.first().map(|v| v.as_int() as usize).unwrap_or(usize::MAX);
+        if id < self.automata.len() {
+            return Ok(id);
+        }
+        Err(VmError::new(VmErrorKind::BuiltinType(format!("{ctx}: invalid automaton id {id}")))
+            .with_span(self.current_span))
+    }
+
+    fn extract_tokens(&self, val: Val, ctx: &str) -> Result<Vec<crate::automaton::Tok>, VmError> {
+        let raw = self.extract_f64_vec(val, ctx)?;
+        Ok(raw.into_iter().map(|t| t.clamp(0.0, 65535.0) as crate::automaton::Tok).collect())
+    }
+
+    /// An output vector as the oracle gave it: whole numbers stay `Int`.
+    fn automaton_output(&mut self, id: usize, y: &[f64]) -> Val {
+        let ints = self.automata[id].int_outputs;
+        let items: ImVec = y
+            .iter()
+            .map(|&v| if ints { Val::int(v as i64) } else { Val::float(v) })
+            .collect();
+        self.alloc(Obj::Vec(items))
+    }
+
+    fn extract_f64_vec(&self, val: Val, ctx: &str) -> Result<Vec<f64>, VmError> {
+        match self.get_obj(val) {
+            Some(Obj::Vec(v)) => {
+                let mut out = Vec::with_capacity(v.len());
+                for item in v {
+                    if item.is_float() {
+                        out.push(item.as_float());
+                    } else if item.is_int() {
+                        out.push(item.as_int() as f64);
+                    } else {
+                        return Err(VmError::new(VmErrorKind::BuiltinType(format!(
+                            "{ctx} expects numeric vector elements"
+                        )))
+                        .with_span(self.current_span));
+                    }
+                }
+                Ok(out)
+            }
+            Some(Obj::Buffer(buf)) => {
+                let mut out = Vec::with_capacity(buf.len());
+                for i in 0..buf.len() {
+                    if let Some(item) = buf.get(i) {
+                        if item.is_float() {
+                            out.push(item.as_float());
+                        } else if item.is_int() {
+                            out.push(item.as_int() as f64);
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            _ => Err(VmError::new(VmErrorKind::BuiltinType(format!(
+                "{ctx} expects a vector or buffer, got {}",
+                self.val_to_string(val)
+            )))
+            .with_span(self.current_span)),
+        }
     }
 
     fn val_to_string(&self, val: Val) -> String {
@@ -4657,7 +5012,11 @@ impl std::fmt::Display for VmError {
 fn module_error(errors: &[crate::errors::LoonDiagnostic]) -> Option<VmError> {
     errors
         .iter()
-        .find(|d| d.code.category() == "module")
+        .find(|d| {
+            d.code.category() == "module"
+                || d.code == crate::errors::codes::ErrorCode::E0404
+                || d.code.category() == "placement"
+        })
         .map(|d| VmError {
             kind: VmErrorKind::ModuleError(d.what.clone()),
             span: d.labels.first().map(|l| l.span),
@@ -4796,6 +5155,46 @@ impl Session {
     pub fn vec_of_floats(&mut self, xs: &[f32]) -> Val {
         let items: ImVec = xs.iter().map(|x| Val::float(*x as f64)).collect();
         self.vm.alloc(Obj::Vec(items))
+    }
+
+    /// Hot-splice an updated Loon program (for example, wrapping `main` in a newly
+    /// anti-unified `[handle ...]` operon) into this `Session` after static checking
+    /// (`E0404` capability grants, `E06xx` kernel safety, module resolution), while
+    /// preserving all live continual `Plastic` Woodbury banks and placement state.
+    pub fn splice_source(
+        &mut self,
+        src: &str,
+        base_dir: &std::path::Path,
+    ) -> Result<(), VmError> {
+        let mut checker = crate::check::Checker::with_base_dir(base_dir);
+        let exprs = crate::parser::parse(src).map_err(|e| VmError {
+            kind: VmErrorKind::Trap,
+            span: Some(e.span),
+            context: Some(format!("parse error: {}", e.message)),
+        })?;
+        let errors = checker.check_program(&exprs);
+        if let Some(e) = module_error(&errors) {
+            return Err(e);
+        }
+        let module = crate::eir::lower::lower(&checker);
+        let mut next_vm = Vm::new(module);
+        next_vm.place_mode = self.vm.place_mode;
+        next_vm.place_stats = self.vm.place_stats.clone();
+        next_vm.plastic_banks = std::mem::take(&mut self.vm.plastic_banks);
+        next_vm.automata = std::mem::take(&mut self.vm.automata);
+        self.vm = next_vm;
+        self.pending = None;
+        Ok(())
+    }
+
+    /// Inspect the live finite-state learners attached to this session.
+    pub fn automata(&self) -> &[crate::automaton::Automaton] {
+        &self.vm.automata
+    }
+
+    /// Inspect live continual-learning Woodbury banks attached to this session.
+    pub fn plastic_banks(&self) -> &[crate::plastic::MahalanobisWoodburyBank] {
+        &self.vm.plastic_banks
     }
 }
 
