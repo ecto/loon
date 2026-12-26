@@ -1,0 +1,297 @@
+; learn_by_asking.oo — a stateful behaviour learned online, by asking.
+;
+; `Slow.run t toks` asks a slow, costed checker "what does this stateful thing produce
+; on this token string?". The outermost handler (`with-oracle`) answers by actually
+; running the ground-truth machine (a Loon function below, evaluated by the Loon
+; evaluator) and charges `1 + length` cost units per call. With `cfg-noise` > 0 it
+; returns a wrong answer that often.
+;
+; `with-learner` sits in front of it with an `Automaton` (a live table, no compile
+; step, nothing saved):
+;   - once `Automaton.ready` says the table reproduces everything recorded and passed
+;     its checks, requests are answered by `Automaton.predict`, except for an audit
+;     after at most `gap` local answers (`gap` doubles per passed audit up to
+;     `cfg-gap-max`, back to 1 on anything else: the schedule of learn_from_use.oo);
+;   - every other request is performed outward and learned from (`Automaton.observe`);
+;   - after each asked request the handler also asks up to `cfg-budget` strings of the
+;     learner's own choosing (`Automaton.plan`): 0 is the passive learner, which sees
+;     only what users send. `cfg-budget-total` caps the cost spent on those.
+;
+; The learner never sees the machine: only token strings and the oracle's answers.
+;
+; Output:
+;   Q|t|local|correct|cost|learner-queries|ready|states   one line per request
+;   F|length|strings|correct|ready                        fresh strings at the end
+;   END|cost|always-ask-cost|oracle-calls|local|learner-cost|learner-queries
+
+[effect Slow [run [Int Vec] Vec]]
+
+; Handler memory. Slots: 0 cost, 1 oracle calls, 2 local answers, 3 audit gap,
+; 4 local answers since the last audit, 5 time of the latest request, 6 always-ask
+; cost, 7 cost of the learner's own queries, 8 number of them.
+[effect Mem [get [Int] Float] [set [Int Float] Unit]]
+
+[fn with-mem [st thunk]
+  [handle [thunk]
+    [Mem.get i] [resume [at st i]]
+    [Mem.set i v] [do [put st i v] [resume 0]]]]
+
+[fn bump [i v] [Mem.set i [+ [Mem.get i] v]]]
+
+; ── deterministic pseudo-random numbers (Lehmer + squaring, 31 bit) ─────────
+[fn lehmer [x] [% [* 48271 x] 2147483647]]
+
+[fn rndi [seed t j]
+  [let x0 [+ 1 [% [+ [* seed 1000003] [+ [* t 7919] [* j 104729]]] 2147483646]]]
+  [let x1 [lehmer x0]]
+  [let y1 [% x1 65521]]
+  [let x2 [lehmer [% [+ [* y1 y1] x1] 2147483647]]]
+  [let y2 [% x2 65521]]
+  [lehmer [% [+ [* y2 y2] x2] 2147483647]]]
+
+[fn rnd [seed t j] [/ [float [rndi seed t j]] 2147483647.0]]
+
+; ── ground truth: the machines (only the oracle and the scorer run these) ───
+; Counter mod k. Tokens: 0 tick, 1 nothing.
+[fn truth-mod [k toks]
+  [loop [i 0 c 0]
+    [if [>= i [len toks]] #[c]
+      [recur [+ i 1] [if [= [nth toks i] 0] [% [+ c 1] k] c]]]]]
+
+; Flip-flop. Tokens: 0 set, 1 reset, 2 hold.
+[fn truth-flip [toks]
+  [loop [i 0 b 0]
+    [if [>= i [len toks]] #[b]
+      [do
+        [let x [nth toks i]]
+        [recur [+ i 1] [if [= x 0] 1 [if [= x 1] 0 b]]]]]]]
+
+; Counter mod 5 with reset. Tokens: 0 tick, 1 reset, 2 hold.
+[fn truth-reset [toks]
+  [loop [i 0 c 0]
+    [if [>= i [len toks]] #[c]
+      [do
+        [let x [nth toks i]]
+        [recur [+ i 1] [if [= x 0] [% [+ c 1] 5] [if [= x 1] 0 c]]]]]]]
+
+; A flip-flop gating a counter mod 4. Tokens: 0 gate on, 1 gate off, 2 tick.
+[fn truth-gated [toks]
+  [loop [i 0 g 0 c 0]
+    [if [>= i [len toks]] #[g c]
+      [do
+        [let x [nth toks i]]
+        [recur [+ i 1]
+               [if [= x 0] 1 [if [= x 1] 0 g]]
+               [if [and [= x 2] [= g 1]] [% [+ c 1] 4] c]]]]]]
+
+; S3 with adjacent swaps. Token j swaps places j and j+1. `full` 1: the whole
+; arrangement; 0: the place where element 0 ended up.
+[fn truth-s3 [full toks]
+  [loop [i 0 a 0 b 1 c 2]
+    [if [>= i [len toks]]
+      [if [= full 1] #[a b c] #[[if [= a 0] 0 [if [= b 0] 1 2]]]]
+      [do
+        [let x [nth toks i]]
+        [if [= x 0] [recur [+ i 1] b a c] [recur [+ i 1] a c b]]]]]]
+
+; S5 with adjacent swaps (120 arrangements), same two outputs.
+[fn truth-s5 [full toks]
+  [loop [i 0 a 0 b 1 c 2 d 3 e 4]
+    [if [>= i [len toks]]
+      [if [= full 1]
+        #[a b c d e]
+        #[[if [= a 0] 0 [if [= b 0] 1 [if [= c 0] 2 [if [= d 0] 3 4]]]]]]
+      [do
+        [let x [nth toks i]]
+        [if [= x 0] [recur [+ i 1] b a c d e]
+        [if [= x 1] [recur [+ i 1] a c b d e]
+        [if [= x 2] [recur [+ i 1] a b d c e]
+                    [recur [+ i 1] a b c e d]]]]]]]]
+
+; Brackets nested at most `depth` deep. Tokens: 0 open, 1 close.
+; Output: 0 broken, 1 balanced, 2 open.
+[fn truth-brackets [depth toks]
+  [loop [i 0 d 0]
+    [if [>= i [len toks]] #[[if [< d 0] 0 [if [= d 0] 1 2]]]
+      [do
+        [let x [nth toks i]]
+        [recur [+ i 1]
+               [if [< d 0] -1
+                 [if [= x 0]
+                   [if [>= d depth] -1 [+ d 1]]
+                   [if [<= d 0] -1 [- d 1]]]]]]]]]
+
+; A machine given as a table (the host writes a random one into `cfg-trans`).
+[fn truth-table [toks]
+  [let tr [cfg-trans]]
+  [let out [cfg-out]]
+  [loop [i 0 s 0]
+    [if [>= i [len toks]] #[[nth out s]]
+      [recur [+ i 1] [nth [nth tr s] [nth toks i]]]]]]
+
+; A tokeniser's mode. Tokens: 0 quote, 1 backslash, 2 slash, 3 star, 4 newline,
+; 5 anything else. States: 0 code, 1 code after one slash, 2 line comment, 3 block
+; comment, 4 block comment after a star, 5 string, 6 string after a backslash.
+; Output: 0 code, 1 string, 2 comment.
+[fn tok-step [s x]
+  [if [= s 0] [if [= x 0] 5 [if [= x 2] 1 0]]
+  [if [= s 1] [if [= x 2] 2 [if [= x 3] 3 [if [= x 0] 5 0]]]
+  [if [= s 2] [if [= x 4] 0 2]
+  [if [= s 3] [if [= x 3] 4 3]
+  [if [= s 4] [if [= x 2] 0 [if [= x 3] 4 3]]
+  [if [= s 5] [if [= x 0] 0 [if [= x 1] 6 [if [= x 4] 0 5]]]
+              5]]]]]]]
+
+[fn truth-tokeniser [toks]
+  [loop [i 0 s 0]
+    [if [>= i [len toks]] #[[if [< s 2] 0 [if [< s 5] 2 1]]]
+      [recur [+ i 1] [tok-step s [nth toks i]]]]]]
+
+; NOT finite-state: as many 0s as 1s? The count is unbounded.
+[fn truth-balance [toks]
+  [loop [i 0 d 0]
+    [if [>= i [len toks]] #[[if [= d 0] 1 0]]
+      [recur [+ i 1] [if [= [nth toks i] 0] [+ d 1] [- d 1]]]]]]
+
+; ── the slow path: runs the machine, charges 1 + length ─────────────────────
+[fn corrupt [y n]
+  [let m [cfg-out-mod]]
+  [let v [% [+ [nth y 0] [+ 1 [% [rndi [+ [cfg-seed] 4242] n 5] [- m 1]]]] m]]
+  [loop [i 1 acc #[v]]
+    [if [>= i [len y]] acc [recur [+ i 1] [conj acc [nth y i]]]]]]
+
+[fn with-oracle [thunk]
+  [handle [thunk]
+    [Slow.run t toks]
+      [do
+        [bump 0 [float [+ 1 [len toks]]]]
+        [bump 1 1.0]
+        [let n [int [Mem.get 1]]]
+        [let y [truth-at [int [Mem.get 5]] toks]]
+        [resume [if [< [rnd [+ [cfg-seed] 7777] n 3] [cfg-noise]] [corrupt y n] y]]]]]
+
+; Effect operations take ownership of their arguments; a string that is still needed
+; afterwards is sent as a copy.
+[fn copy-vec [v]
+  [loop [i 0 acc #[]]
+    [if [>= i [len v]] acc [recur [+ i 1] [conj acc [nth v i]]]]]]
+
+; ── the learner in front of it ──────────────────────────────────────────────
+; Ask up to `left` strings of the learner's choosing.
+[fn spend [a left]
+  [if [or [<= left 0] [>= [Mem.get 7] [cfg-budget-total]]]
+    0
+    [do
+      [let plan [Automaton.plan a [if [> left 32] 32 left]]]
+      [if [= [len plan] 0]
+        0
+        [do
+          [loop [i 0]
+            [if [>= i [len plan]] 0
+              [do
+                [let q [nth plan i]]
+                [bump 7 [float [+ 1 [len q]]]]
+                [bump 8 1.0]
+                [let y [Slow.run -1 [copy-vec q]]]
+                [Automaton.observe a q y]
+                [recur [+ i 1]]]]]
+          [spend a [- left [len plan]]]]]]]]
+
+[fn with-learner [a thunk]
+  [handle [thunk]
+    [Slow.run t toks]
+      [do
+        [Mem.set 5 [float t]]
+        [let ready [Automaton.ready a]]
+        [if [and ready [< [Mem.get 4] [Mem.get 3]]]
+          [do
+            [bump 4 1.0]
+            [bump 2 1.0]
+            [resume [Automaton.predict a toks]]]
+          [do
+            [let y [Slow.run t [copy-vec toks]]]
+            [let o [Automaton.observe a toks y]]
+            [let g [* 2.0 [Mem.get 3]]]
+            [Mem.set 3 [if [and ready [= o :confirm]]
+                         [if [> g [cfg-gap-max]] [cfg-gap-max] g]
+                         1.0]]
+            [Mem.set 4 0.0]
+            [spend a [cfg-budget]]
+            [resume y]]]]]]
+
+; ── the request stream ──────────────────────────────────────────────────────
+[fn request [t]
+  [let s [cfg-seed]]
+  [let n [+ 1 [% [rndi s t 0] [cfg-max-len]]]]
+  [loop [i 0 x [+ 1 [rndi s t 1]] acc #[]]
+    [if [>= i n] acc
+      [recur [+ i 1] [lehmer x] [conj acc [% [% x 65521] [cfg-alphabet]]]]]]]
+
+[fn run [a t end]
+  [if [>= t end]
+    0
+    [do
+      [let toks [request t]]
+      [bump 6 [float [+ 1 [len toks]]]]
+      [let before [Mem.get 2]]
+      [let truth [truth-at t toks]]
+      [let y [Slow.run t toks]]
+      [IO.println [str "Q|" t "|" [if [> [Mem.get 2] before] 1 0] "|"
+                       [if [= y truth] 1 0] "|" [Mem.get 0] "|" [Mem.get 8] "|"
+                       [if [Automaton.ready a] 1 0] "|" [get [Automaton.stats a] :states]]]
+      [run a [+ t 1] end]]]]
+
+; Fresh strings far longer than anything asked. `cfg-walk` > 0: every other string is
+; a walk that keeps the bracket depth inside 0..cfg-walk (uniform strings break at once).
+[fn fresh-string [j n]
+  [let k [cfg-alphabet]]
+  [let walk [and [> [cfg-walk] 0] [= [% j 2] 1]]]
+  [loop [i 0 x [+ 1 [rndi [+ [cfg-seed] 31337] j n]] d 0 acc #[]]
+    [if [>= i n] acc
+      [do
+        [let r [% [% x 65521] k]]
+        [let tok [if walk [if [<= d 0] 0 [if [>= d [cfg-walk]] 1 r]] r]]
+        [recur [+ i 1] [lehmer x] [if [= tok 0] [+ d 1] [- d 1]] [conj acc tok]]]]]]
+
+[fn fresh [a t n count]
+  [loop [j 0 good 0]
+    [if [>= j count]
+      [IO.println [str "F|" n "|" count "|" good "|" [if [Automaton.ready a] 1 0]]]
+      [do
+        [let toks [fresh-string j n]]
+        [recur [+ j 1] [if [= [Automaton.predict a toks] [truth-at t toks]] [+ good 1] good]]]]]]
+
+[fn finish []
+  [IO.println [str "END|" [Mem.get 0] "|" [Mem.get 6] "|" [Mem.get 1] "|" [Mem.get 2] "|"
+                   [Mem.get 7] "|" [Mem.get 8]]]]
+
+; --- main ---
+; Everything above is the library the test reuses; the test replaces what follows
+; with a configuration per machine.
+[fn cfg-seed [] 1]
+[fn cfg-alphabet [] 3]
+[fn cfg-max-len [] 32]
+[fn cfg-noise [] 0.0]
+[fn cfg-out-mod [] 5]
+[fn cfg-budget [] 1000000]
+[fn cfg-budget-total [] 300000.0]
+[fn cfg-gap-max [] 32.0]
+[fn cfg-walk [] 0]
+[fn cfg-trans [] #[#[0 0 0]]]
+[fn cfg-out [] #[0]]
+[fn truth-at [t toks] [truth-reset toks]]
+
+[fn main []
+  [let a [Automaton.new [cfg-alphabet] 1]]
+  [let mut st [buf-zeros 16]]
+  [with-mem st [fn []
+    [with-oracle [fn []
+      [with-learner a [fn []
+        [do
+          [Mem.set 3 1.0]
+          [run a 0 400]
+          [fresh a 400 64 20]
+          [fresh a 400 1024 20]
+          [fresh a 400 16384 4]
+          [finish]
+          [IO.println [str [Automaton.table a]]]]]]]]]]]

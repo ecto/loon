@@ -184,6 +184,35 @@ impl EffectRegistry {
             name: "Embed".to_string(),
             operations: vec![op("encode", &["text"])],
         });
+        // Plastic effect — real-time commutative continual learning (rank-1
+        // Mahalanobis-Woodbury nullspace cells + Plotkin AST anti-unification).
+        reg.register(EffectDecl {
+            name: "Plastic".to_string(),
+            operations: vec![
+                typed_op("cell", &["d-in", "d-out"], "Int"),
+                op("predict", &["cell", "features"]),
+                op("confidence", &["cell", "features"]),
+                op("observe", &["cell", "features", "target"]),
+                op("stats", &["cell"]),
+                op("anti-unify", &["left-src", "right-src"]),
+            ],
+        });
+        // Automaton effect — query-driven online learning of finite-state behaviour
+        // (Hankel table snapped to a transition table; see `automaton.rs`).
+        reg.register(EffectDecl {
+            name: "Automaton".to_string(),
+            operations: vec![
+                typed_op("new", &["alphabet", "margin"], "Int"),
+                op("tune", &["automaton", "key", "value"]),
+                op("observe", &["automaton", "tokens", "output"]),
+                op("plan", &["automaton", "n"]),
+                op("predict", &["automaton", "tokens"]),
+                typed_op("ready", &["automaton"], "Bool"),
+                op("confidence", &["automaton", "tokens"]),
+                op("stats", &["automaton"]),
+                op("table", &["automaton"]),
+            ],
+        });
         // Physics effect — material properties and physical constants (swappable per environment)
         reg.register(EffectDecl {
             name: "Physics".to_string(),

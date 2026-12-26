@@ -872,7 +872,7 @@ impl<'a> OwnershipChecker<'a> {
         // owning both `x` and `out` — indeed `[Place.read out]` afterwards is
         // the entire point, and is how a program gets its results back.
         if let ExprKind::DotAccess(base, _) = &items[0].kind {
-            if matches!(&base.kind, ExprKind::Symbol(b) if b == "Place") {
+            if matches!(&base.kind, ExprKind::Symbol(b) if b == "Place" || b == "Plastic" || b == "Automaton") {
                 for item in &items[1..] {
                     self.check_expr(item);
                 }

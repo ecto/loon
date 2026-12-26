@@ -1,0 +1,346 @@
+; learn_from_use.oo — a learned skill as an inner effect handler.
+;
+; `Slow.num` / `Slow.sym` are requests to a slow, expensive solver. The outermost
+; handler (`with-oracle`) is the stand-in for a big model: it returns the answer and
+; charges 1000 tokens. Inner handlers intercept the same requests:
+;
+;   with-cell   numeric requests. Answers from a `Plastic.cell` once the cell has
+;               passed `trust-k` consecutive checks against the oracle, and keeps
+;               auditing at a doubling interval. Everything else is re-performed
+;               outward and learned from (`Plastic.observe`).
+;   with-audited-cell  the same skill for shifts nobody announces: answers only
+;               where `Plastic.confidence` says the cell knows the input, audits on
+;               a stated schedule, runs a sequential test on the audit residuals
+;               and can reissue the answers given since the last passed audit.
+;   with-skel-N symbolic requests. Not in this file: the host anti-unifies the
+;               oracle's solved traces (`TRACE|` lines), synthesises a guarded handler
+;               per skeleton, checks it and splices it in between `with-cell` and
+;               `run` (see crates/loon-lang/tests/learn_from_use.rs). Run on its own,
+;               this file therefore never answers a symbolic request locally.
+;
+; Output, one line per task:
+;   N|t|answer|truth|tokens-so-far|active-cell|hidden-regime|u0|u1|u2|u3|contradictions   numeric
+;   C|t|answer                                     a local answer reissued after an alarm
+;   S|t|kind|answer|truth|tokens-so-far            symbolic
+;   TRACE|t|kind|a|b|expr                          oracle's worked formula
+;   MEM|slot 0|slot 1|...                         handler memory at the end
+;
+; The inner handlers never read the hidden regime: they see only the request
+; arguments (`t` is passed through to the oracle untouched; `sess` is 0 unless
+; shifts are announced: `cfg-announce` 1 announces every run, 2 about half of them).
+
+[effect Slow
+  [num [Int Int Float Float Float Float] Float]
+  [sym [Int Int Float Float] Float]]
+
+; Handler memory. Slots: 0 tokens, 1 streak, 2 audit gap, 3 answers since the last
+; audit, 4 last session id seen, 8.. oracle answers learned by cell 0, 1, ...
+; (`with-cell`). `with-audited-cell` also uses 5 contradictions seen, 6 CUSUM of audit
+; residuals, 7 pending local answers, 48.. the pending answers themselves.
+[effect Mem [get [Int] Float] [set [Int Float] Unit]]
+
+[fn with-mem [st thunk]
+  [handle [thunk]
+    [Mem.get i] [resume [at st i]]
+    [Mem.set i v] [do [put st i v] [resume 0]]]]
+
+[fn bump [i v] [Mem.set i [+ [Mem.get i] v]]]
+
+; ── deterministic pseudo-random numbers (Lehmer + squaring, 31 bit) ────────────────────
+[fn lehmer [x] [% [* 48271 x] 2147483647]]
+
+[fn rndi [seed t j]
+  [let x0 [+ 1 [% [+ [* seed 1000003] [+ [* t 7919] [* j 104729]]] 2147483646]]]
+  [let x1 [lehmer x0]]
+  [let y1 [% x1 65521]]
+  [let x2 [lehmer [% [+ [* y1 y1] x1] 2147483647]]]
+  [let y2 [% x2 65521]]
+  [lehmer [% [+ [* y2 y2] x2] 2147483647]]]
+
+[fn rnd [seed t j] [/ [float [rndi seed t j]] 2147483647.0]]
+
+; Sum of 12 uniforms minus 6: mean 0, variance 1, bounded.
+[fn gauss [t]
+  [loop [j 20 acc -6.0]
+    [if [>= j 32] acc [recur [+ j 1] [+ acc [rnd [cfg-seed] t j]]]]]]
+
+; ── the hidden world (only the oracle and the scorer look at it) ────────────
+[fn run-len [] [cfg-run-len]]
+[fn run-of [t] [if [< t [run-len]] 0 [+ 1 [run-of [- t [run-len]]]]]]
+
+; Regimes 0..4 always exist. Regime 5 is regime 0 moved by `cfg-close` (only in the
+; pool when that is > 0). Regime 6 first appears late (runs 14, 16, 18) when
+; `cfg-late` is 1.
+[fn regime-of-run [k]
+  [if [and [= [cfg-late] 1] [and [>= k 14] [= [% k 2] 0]]]
+    6
+    [% [rndi [cfg-seed] k 99] [if [> [cfg-close] 0.0] 6 5]]]]
+
+[fn regime-w [r]
+  [let d [cfg-close]]
+  [if [= r 0] #[12.0 3.0 9.8 0.5 0.0]
+  [if [= r 1] #[24.0 6.5 22.0 1.2 2.0]
+  [if [= r 2] #[5.0 1.0 9.8 0.1 -1.0]
+  [if [= r 3] #[-8.0 4.0 2.0 15.0 5.0]
+  [if [= r 4] #[1.0 -20.0 6.0 3.0 0.5]
+  [if [= r 5] #[[+ 12.0 d] [+ 3.0 [* 0.5 d]] [- 9.8 [* 0.5 d]] [+ 0.5 [* 0.2 d]] [* 0.3 d]]
+              #[30.0 -10.0 -5.0 8.0 -3.0]]]]]]]]
+
+[fn truth-num [t u0 u1 u2 u3]
+  [let w [regime-w [regime-of-run [run-of t]]]]
+  [+ [+ [+ [* [nth w 0] u0] [* [nth w 1] u1]] [+ [* [nth w 2] u2] [* [nth w 3] u3]]] [nth w 4]]]
+
+; Symbolic families. 7 is piecewise (two formulas); 8 only appears from run 14 on.
+[fn sym-expr [kind a]
+  [if [= kind 0] "[* 2.54 a]"
+  [if [= kind 1] "[* 0.3048 a]"
+  [if [= kind 2] "[* 1.609344 a]"
+  [if [= kind 3] "[/ [- a 32.0] 1.8]"
+  [if [= kind 4] "[/ [- a 273.15] 1.0]"
+  [if [= kind 5] "[* 0.5 [* a [* b b]]]"
+  [if [= kind 6] "[* 1.0 [* a [* b b]]]"
+  [if [= kind 7] [if [< a 10.0] "[* 1.5 a]" "[+ 5.0 [* 1.0 a]]"]
+  [if [= kind 8] "[* 0.45359237 a]"
+                 "[+ 32.0 [* 1.8 a]]"]]]]]]]]]]
+
+[fn sym-val-lo [kind a]
+  [if [= kind 0] [* 2.54 a]
+  [if [= kind 1] [* 0.3048 a]
+  [if [= kind 2] [* 1.609344 a]
+  [if [= kind 3] [/ [- a 32.0] 1.8]
+                 [/ [- a 273.15] 1.0]]]]]]
+
+[fn sym-val-hi [kind a b]
+  [if [= kind 5] [* 0.5 [* a [* b b]]]
+  [if [= kind 6] [* 1.0 [* a [* b b]]]
+  [if [= kind 7] [if [< a 10.0] [* 1.5 a] [+ 5.0 [* 1.0 a]]]
+  [if [= kind 8] [* 0.45359237 a]
+                 [+ 32.0 [* 1.8 a]]]]]]]
+
+[fn sym-val [kind a b]
+  [if [< kind 5] [sym-val-lo kind a] [sym-val-hi kind a b]]]
+
+; ── the slow path: right answer (plus sensor noise on numeric), 1000 tokens ──
+[fn with-oracle [thunk]
+  [handle [thunk]
+    [Slow.num t sess u0 u1 u2 u3]
+      [do
+        [bump 0 1000.0]
+        [resume [+ [truth-num t u0 u1 u2 u3] [* [cfg-noise] [gauss t]]]]]
+    [Slow.sym t kind a b]
+      [do
+        [bump 0 1000.0]
+        [IO.println [str "TRACE|" t "|" kind "|" a "|" b "|" [sym-expr kind a]]]
+        [resume [sym-val kind a b]]]]]
+
+; ── the learned numeric skill ───────────────────────────────────────────────
+[fn tol [] 0.5]          ; stated tolerance on an answer
+[fn trust-k [] 3.0]      ; consecutive passed checks before answering locally
+[fn gap-max [] [cfg-gap-max]] ; most local answers between two audits (16 by default)
+; A cell is not answered from until it has learned from this many oracle answers.
+; Same number as the bank's own warm-up (4 * d_in + 8): before it, the bank has no
+; noise estimate for the cell and will not fork away from it.
+[fn warm-up [] 28.0]
+
+[fn with-cell [c thunk]
+  [handle [thunk]
+    [Slow.num t sess u0 u1 u2 u3]
+      [do
+        [let u #[u0 u1 u2 u3 1.0]]
+        ; An announced new session: nothing is trusted until it has been re-checked.
+        [let _ [if [= [float sess] [Mem.get 4]]
+                 0
+                 [do [Mem.set 4 [float sess]] [Mem.set 1 0.0] [Mem.set 2 1.0] [Mem.set 3 0.0] 0]]]
+        [let pred [nth [Plastic.predict c u] 0]]
+        [let streak [Mem.get 1]]
+        [let seen [Mem.get [+ 8 [get [Plastic.stats c] :active]]]]
+        [if [and [and [>= streak [trust-k]] [>= seen [warm-up]]] [< [Mem.get 3] [Mem.get 2]]]
+          [do
+            [bump 3 1.0]
+            [resume pred]]
+          [do
+            [let y [Slow.num t sess u0 u1 u2 u3]]
+            [let out [Plastic.observe c u #[y]]]
+            [let miss [abs [- y pred]]]
+            ; Samples each cell has learned from: a switch is not written to the cell.
+            [let _ [if [= out :switch] 0 [do [bump [+ 8 [get [Plastic.stats c] :active]] 1.0] 0]]]
+            [let good [and [<= miss [tol]] [not [or [= out :fork] [= out :switch]]]]]
+            [let _ [if good
+                     [do
+                       [let g [* 2.0 [Mem.get 2]]]
+                       [let _ [if [>= streak [trust-k]]
+                                [do [Mem.set 2 [if [> g [gap-max]] [gap-max] g]] 0]
+                                0]]
+                       [Mem.set 1 [+ streak 1.0]]
+                       0]
+                     [do [Mem.set 1 0.0] [Mem.set 2 1.0] 0]]]
+            [Mem.set 3 0.0]
+            [resume y]]]]]]
+
+; ── the same skill with stated confidence and a feedback policy ─────────────
+; `with-cell` rebuilds trust from audit streaks alone. `with-audited-cell` reads
+; `Plastic.confidence` and separates the two questions:
+;
+;   does the cell know this input?   (input side, no oracle needed)
+;     answer locally only when `z-gate` standard errors of the prediction fit inside
+;     the tolerance, the cell has measured its noise, and the input is not novel.
+;   does the learned rule still hold? (feedback only: a hidden rule change leaves
+;     the inputs as they were, so nothing above can see it)
+;     audit after at most `gap` local answers. `gap` doubles per passed audit up to
+;     `gap-max` and falls back to 1 on an alarm or a novel input. Every oracle reply
+;     is scored as z^2 = (reply - prediction)^2 / stderr^2 and fed to a one-sided
+;     CUSUM (`cusum-slack` per reply, alarm above `cusum-alarm`). While the CUSUM is
+;     above 0 every request is asked: one noisy reply costs a few extra checks and
+;     no fork, a real shift reaches the alarm within a few replies. On an alarm (or
+;     when the bank itself forks / switches) the cell is distrusted, and with
+;     `cfg-correct` 1 the local answers given since the last passed audit are
+;     re-asked and reissued (`C|t|answer` lines).
+;
+; Expected wrong answers per hidden shift with a fixed gap G: G / 2 (the shift lands
+; anywhere in the G local answers between two audits), worst case G; zero only at
+; G = 0, which is asking every time.
+[fn z-gate [] 4.0]        ; standard errors of the prediction that must fit in `tol`
+[fn cusum-slack [] 3.0]   ; allowance per reply (E z^2 = 1 while the rule holds)
+[fn cusum-alarm [] 12.0]  ; one reply beyond 3.9 sigma, or a few beyond 1.7
+[fn novelty-max [] 6.0]   ; Mahalanobis distance from seen inputs (typical: sqrt 5)
+[fn pend-base [] 48]      ; Mem slots 48.. hold (t u0 u1 u2 u3) per pending answer
+[fn pend-max [] 32.0]
+
+[fn pend-push [t u0 u1 u2 u3]
+  [let n [Mem.get 7]]
+  [if [< n [pend-max]]
+    [do
+      [let b [+ [pend-base] [* 5 [int n]]]]
+      [Mem.set b [float t]] [Mem.set [+ b 1] u0] [Mem.set [+ b 2] u1]
+      [Mem.set [+ b 3] u2] [Mem.set [+ b 4] u3]
+      [Mem.set 7 [+ n 1.0]]]
+    0]]
+
+; Re-ask every pending answer (oldest first) and reissue it.
+[fn pend-reask [sess i]
+  [if [>= [float i] [Mem.get 7]]
+    [Mem.set 7 0.0]
+    [do
+      [let b [+ [pend-base] [* 5 i]]]
+      [let t [int [Mem.get b]]]
+      [let y [Slow.num t sess [Mem.get [+ b 1]] [Mem.get [+ b 2]] [Mem.get [+ b 3]] [Mem.get [+ b 4]]]]
+      [IO.println [str "C|" t "|" y]]
+      [pend-reask sess [+ i 1]]]]]
+
+[fn distrust [sess]
+  [Mem.set 1 0.0] [Mem.set 2 1.0] [Mem.set 6 0.0]
+  [if [= [cfg-correct] 1] [pend-reask sess 0] [Mem.set 7 0.0]]]
+
+[fn with-audited-cell [c thunk]
+  [handle [thunk]
+    [Slow.num t sess u0 u1 u2 u3]
+      [do
+        [let u #[u0 u1 u2 u3 1.0]]
+        ; A side signal, when the stream has one: a new session id. The answers given
+        ; before it belong to the old session, so they are not reissued.
+        [let _ [if [= [float sess] [Mem.get 4]]
+                 0
+                 [do [Mem.set 4 [float sess]] [Mem.set 1 0.0] [Mem.set 2 1.0] [Mem.set 3 0.0]
+                     [Mem.set 6 0.0] [Mem.set 7 0.0] [bump 5 1.0] 0]]]
+        [let k [Plastic.confidence c u]]
+        [let pred [nth [get k :pred] 0]]
+        [let streak [Mem.get 1]]
+        [let s0 [Mem.get 6]]
+        [let novel [> [get k :novelty] [novelty-max]]]
+        [let knows [and [>= [float [get k :n]] [warm-up]]
+                        [and [<= [* [z-gate] [get k :fit-stderr]] [tol]] [not novel]]]]
+        [let _ [if novel [do [Mem.set 2 1.0] 0] 0]]
+        [if [and [and [>= streak [trust-k]] [= s0 0.0]] [and knows [< [Mem.get 3] [Mem.get 2]]]]
+          [do
+            [bump 3 1.0]
+            [pend-push t u0 u1 u2 u3]
+            [resume pred]]
+          [do
+            [let y [Slow.num t sess u0 u1 u2 u3]]
+            [let z [/ [- y pred] [get k :stderr]]]
+            [let out [Plastic.observe c u #[y]]]
+            [let left [or [= out :fork] [= out :switch]]]
+            ; Until the cell has measured its own noise there is nothing to test against
+            ; (and the bank will not fork away from it either).
+            [let z2 [if [get k :settled] [* z z] 0.0]]
+            [let s-raw [- [+ s0 z2] [cusum-slack]]]
+            [let s1 [if [> s-raw 0.0] s-raw 0.0]]
+            ; Slot 5 counts the moments feedback first contradicted the cell.
+            [let _ [if [or left [and [= s0 0.0] [> s1 0.0]]] [do [bump 5 1.0] 0] 0]]
+            [let _ [if [or left [> s1 [cusum-alarm]]]
+                     [do [distrust sess] 0]
+                     [if [> s1 0.0]
+                       [do [Mem.set 6 s1] 0]
+                       [do
+                         [let g [* 2.0 [Mem.get 2]]]
+                         [let _ [if [>= streak [trust-k]]
+                                  [do [Mem.set 2 [if [> g [gap-max]] [gap-max] g]] 0]
+                                  0]]
+                         [Mem.set 6 0.0]
+                         [Mem.set 7 0.0]
+                         [Mem.set 1 [+ streak 1.0]]
+                         0]]]]
+            [Mem.set 3 0.0]
+            [resume y]]]]]]
+
+; ── the task stream ─────────────────────────────────────────────────────────
+[fn sym-kind [t]
+  [let k [% [rndi [cfg-seed] t 17] 10]]
+  [if [and [= k 8] [< t [* 14 [run-len]]]] 0 k]]
+
+; A partial side signal: about half of the runs start with a new session id.
+[fn hinted [k] [= [% [rndi [cfg-seed] k 98] 2] 0]]
+[fn last-hinted [k] [if [<= k 0] 0 [if [hinted k] k [last-hinted [- k 1]]]]]
+
+[fn run [c t end]
+  [if [>= t end]
+    0
+    [do
+      [let s [cfg-seed]]
+      [if [< [% [rndi s t 0] 10] 6]
+        [do
+          [let u0 [- [* 2.0 [rnd s t 1]] 1.0]]
+          [let u1 [- [* 2.0 [rnd s t 2]] 1.0]]
+          [let u2 [- [* 2.0 [rnd s t 3]] 1.0]]
+          [let u3 [- [* 2.0 [rnd s t 4]] 1.0]]
+          [let sess [if [= [cfg-announce] 1] [+ 1 [run-of t]]
+                      [if [= [cfg-announce] 2] [+ 1 [last-hinted [run-of t]]] 0]]]
+          [let y [Slow.num t sess u0 u1 u2 u3]]
+          [IO.println [str "N|" t "|" y "|" [truth-num t u0 u1 u2 u3] "|" [Mem.get 0] "|"
+                           [get [Plastic.stats c] :active] "|" [regime-of-run [run-of t]] "|"
+                           u0 "|" u1 "|" u2 "|" u3 "|" [Mem.get 5]]]]
+        [do
+          [let kind [sym-kind t]]
+          [let a [* 40.0 [rnd s t 18]]]
+          [let b [if [or [= kind 5] [= kind 6]] [+ 1.0 [* 4.0 [rnd s t 19]]] 0.0]]
+          [let y [Slow.sym t kind a b]]
+          [IO.println [str "S|" t "|" kind "|" y "|" [sym-val kind a b] "|" [Mem.get 0]]]]]
+      [run c [+ t 1] end]]]]
+
+[fn print-mem []
+  [loop [i 0 acc "MEM"]
+    [if [>= i 240]
+      [IO.println acc]
+      [recur [+ i 1] [str acc "|" [Mem.get i]]]]]]
+
+; --- main ---
+; Everything above is the library the test reuses; the test replaces what follows
+; with a configuration and a `main` per chunk of the stream.
+[fn cfg-seed [] 1]
+[fn cfg-noise [] 0.05]
+[fn cfg-announce [] 0]
+[fn cfg-close [] 0.0]
+[fn cfg-late [] 1]
+[fn cfg-run-len [] 100]
+[fn cfg-gap-max [] 16.0]
+[fn cfg-correct [] 0]
+
+[fn main []
+  [let c [Plastic.cell 5 1]]
+  [let mut st [buf-zeros 240]]
+  [with-mem st [fn []
+    [with-oracle [fn []
+      [with-cell c [fn []
+        [do [Mem.set 2 1.0] [run c 0 2000] [print-mem]]]]]]]]
+  [IO.println [str "tasks=2000 always-ask-tokens=2000000 tokens=" [at st 0]
+                   " cells=" [get [Plastic.stats c] :cells]]]]
