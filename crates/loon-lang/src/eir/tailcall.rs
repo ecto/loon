@@ -33,8 +33,11 @@
 //! a prompt frame — eliding that frame would move the boundary that delimits
 //! captured continuations. A static rewrite cannot tell those cases apart from
 //! an ordinary closure call, so it must not try.
+//!
+//! The one place that can is the lowering of a handler clause, which knows
+//! which register holds `resume`. It calls [`mark_tail_resumes`] for that.
 
-use super::{End, Func, Module, Op};
+use super::{End, Func, Module, Op, Reg};
 
 /// Rewrite tail-position calls across every function in the module.
 pub fn mark_tail_calls(module: &mut Module) {
@@ -42,6 +45,27 @@ pub fn mark_tail_calls(module: &mut Module) {
         // Threading can expose new tail calls and marking can expose new
         // threadable jumps, so alternate until neither fires.
         while thread_returns(func) | mark_calls(func) {}
+    }
+}
+
+/// Rewrite every tail-position `[resume v]` in a handler clause to
+/// `End::TailInvoke`, in whichever branch it sits. `resume` is the register the
+/// clause receives its continuation in.
+pub fn mark_tail_resumes(func: &mut Func, resume: Reg) {
+    while thread_returns(func) {}
+    for block in &mut func.blocks {
+        let End::Ret(returned) = block.end else {
+            continue;
+        };
+        let Some(Op::Invoke(dst, callee, args, _)) = block.ops.last() else {
+            continue;
+        };
+        if *dst != returned || *callee != resume {
+            continue;
+        }
+
+        block.end = End::TailInvoke(resume, args.clone());
+        block.ops.pop();
     }
 }
 
@@ -121,7 +145,7 @@ fn mark_calls(func: &mut Func) -> bool {
 mod tests {
     use super::*;
     use crate::check::Checker;
-    use crate::eir::{BlockId, FuncId, Reg};
+    use crate::eir::{BlockId, FuncId};
     use crate::parser::parse;
 
     fn lower_src(src: &str) -> Module {
